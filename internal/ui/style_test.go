@@ -1,0 +1,209 @@
+package ui
+
+import (
+	"bytes"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/mattn/go-runewidth"
+)
+
+var ansiCSIRe = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+func stripANSI(s string) string {
+	return ansiCSIRe.ReplaceAllString(s, "")
+}
+
+func TestNewStyleTTYAndNoColor(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+
+	var buf bytes.Buffer
+	if st := NewStyle(&buf, false); st.ColorEnabled() {
+		t.Fatal("expected ColorEnabled=false for bytes.Buffer")
+	}
+
+	tmp, err := os.CreateTemp(t.TempDir(), "ui-test-*")
+	if err != nil {
+		t.Fatalf("CreateTemp: %v", err)
+	}
+	defer tmp.Close()
+	if st := NewStyle(tmp, false); st.ColorEnabled() {
+		t.Fatal("expected ColorEnabled=false for regular file")
+	}
+
+	devNull, err := os.Open("/dev/null")
+	if err != nil {
+		t.Fatalf("open /dev/null: %v", err)
+	}
+	defer devNull.Close()
+
+	if st := NewStyle(devNull, false); !st.ColorEnabled() {
+		t.Fatal("expected ColorEnabled=true for char device when NO_COLOR unset and noColor=false")
+	}
+	if st := NewStyle(devNull, true); st.ColorEnabled() {
+		t.Fatal("expected ColorEnabled=false when noColor=true")
+	}
+
+	t.Setenv("NO_COLOR", "1")
+	if st := NewStyle(devNull, false); st.ColorEnabled() {
+		t.Fatal("expected ColorEnabled=false when NO_COLOR is set")
+	}
+}
+
+func TestSplitRate(t *testing.T) {
+	tests := []struct {
+		in       string
+		wantDisp string
+		wantRate string
+	}{
+		{"🇭🇰 香港 01-流量倍率:0.5", "🇭🇰 香港 01", "0.5"},
+		{"🇺🇸 美国 02-流量倍率:2", "🇺🇸 美国 02", "2"},
+		{"🇯🇵 日本 流量倍率:1.25", "🇯🇵 日本 ", "1.25"},
+		{"🇸🇬 新加坡 01", "🇸🇬 新加坡 01", "-"},
+		{"节点-流量倍率:abc", "节点-流量倍率:abc", "-"},
+	}
+
+	for _, tc := range tests {
+		disp, rate := SplitRate(tc.in)
+		if disp != tc.wantDisp || rate != tc.wantRate {
+			t.Fatalf("SplitRate(%q) = (%q, %q), want (%q, %q)", tc.in, disp, rate, tc.wantDisp, tc.wantRate)
+		}
+	}
+}
+
+func TestPadWidthAndNameField(t *testing.T) {
+	plain := NewStyle(&bytes.Buffer{}, true)
+	colored := &Style{enabled: true}
+
+	samples := []string{
+		"HK-01",
+		"🇭🇰 香港 01",
+		"🇯🇵 日本东京节点 🚀",
+	}
+	for _, sample := range samples {
+		p := PadWidth(sample, 34)
+		if w := runewidth.StringWidth(p); w != 34 {
+			t.Fatalf("PadWidth(%q, 34) width = %d, want 34", sample, w)
+		}
+
+		nfPlain := plain.NameField(sample, true, 34)
+		if strings.Contains(nfPlain, "\x1b[") {
+			t.Fatalf("expected no ANSI codes in plain NameField, got %q", nfPlain)
+		}
+		if w := runewidth.StringWidth(nfPlain); w != 34 {
+			t.Fatalf("NameField(%q, true, 34) width = %d, want 34", sample, w)
+		}
+		if !strings.Contains(nfPlain, sample+"    ←") {
+			t.Fatalf("NameField(%q, true, 34) = %q missing arrow", sample, nfPlain)
+		}
+
+		nfColor := colored.NameField(sample, true, 34)
+		if !strings.Contains(nfColor, ansiRed+sample+ansiReset+"    "+ansiRed+"←"+ansiReset) {
+			t.Fatalf("colored NameField(%q) = %q unexpected", sample, nfColor)
+		}
+		if w := runewidth.StringWidth(stripANSI(nfColor)); w != 34 {
+			t.Fatalf("stripped colored NameField width = %d, want 34", w)
+		}
+	}
+
+	// Overflowing string still gets at least 1 trailing space.
+	longName := strings.Repeat("中", 20) // width 40 > 34
+	if got := PadWidth(longName, 34); got != longName+" " {
+		t.Fatalf("PadWidth overflow = %q, want 1 trailing space", got)
+	}
+	if got := stripANSI(colored.NameField(longName, true, 34)); got != longName+"    ← " {
+		t.Fatalf("NameField overflow = %q, want %q", got, longName+"    ← ")
+	}
+}
+
+func TestFormatAndColorDelay(t *testing.T) {
+	if got := FormatDelay(0, false); got != "-" {
+		t.Fatalf("FormatDelay(0, false) = %q, want -", got)
+	}
+	if got := FormatDelay(0, true); got != "FAIL" {
+		t.Fatalf("FormatDelay(0, true) = %q, want FAIL", got)
+	}
+	if got := FormatDelay(79, true); got != "79ms" {
+		t.Fatalf("FormatDelay(79, true) = %q, want 79ms", got)
+	}
+
+	colored := &Style{enabled: true}
+	plain := NewStyle(&bytes.Buffer{}, true)
+
+	cases := []struct {
+		in       string
+		wantANSI string
+		wantText string
+	}{
+		{"-", ansiDim, "      -"},
+		{"FAIL", ansiRed, "   FAIL"},
+		{"150ms", ansiGreen, "  150ms"},
+		{"151ms", ansiYellow, "  151ms"},
+		{"300ms", ansiYellow, "  300ms"},
+		{"301ms", ansiRed, "  301ms"},
+	}
+
+	for _, tc := range cases {
+		gotC := colored.ColorDelay(tc.in)
+		if gotC != tc.wantANSI+tc.wantText+ansiReset {
+			t.Fatalf("colored ColorDelay(%q) = %q, want %q", tc.in, gotC, tc.wantANSI+tc.wantText+ansiReset)
+		}
+		gotP := plain.ColorDelay(tc.in)
+		if gotP != tc.wantText {
+			t.Fatalf("plain ColorDelay(%q) = %q, want %q", tc.in, gotP, tc.wantText)
+		}
+	}
+}
+
+func TestColorRateAndTunAndHelpers(t *testing.T) {
+	colored := &Style{enabled: true}
+	plain := NewStyle(&bytes.Buffer{}, true)
+
+	rateCases := []struct {
+		in       string
+		wantANSI string
+		wantText string
+	}{
+		{"-", ansiDim, "    -"},
+		{"0.5", ansiCyan, "  0.5"},
+		{"1", "", "    1"},
+		{"2", ansiYellow, "    2"},
+		{"1.5", ansiYellow, "  1.5"},
+	}
+	for _, tc := range rateCases {
+		gotC := colored.ColorRate(tc.in)
+		wantC := tc.wantText
+		if tc.wantANSI != "" {
+			wantC = tc.wantANSI + tc.wantText + ansiReset
+		}
+		if gotC != wantC {
+			t.Fatalf("colored ColorRate(%q) = %q, want %q", tc.in, gotC, wantC)
+		}
+		if gotP := plain.ColorRate(tc.in); gotP != tc.wantText {
+			t.Fatalf("plain ColorRate(%q) = %q, want %q", tc.in, gotP, tc.wantText)
+		}
+	}
+
+	if got := colored.ColorTun(true); got != ansiGreen+"on"+ansiReset {
+		t.Fatalf("ColorTun(true) = %q", got)
+	}
+	if got := colored.ColorTun(false); got != ansiRed+"off"+ansiReset {
+		t.Fatalf("ColorTun(false) = %q", got)
+	}
+	if got := plain.ColorTun(true); got != "on" {
+		t.Fatalf("plain ColorTun(true) = %q", got)
+	}
+	if got := plain.ColorTun(false); got != "off" {
+		t.Fatalf("plain ColorTun(false) = %q", got)
+	}
+
+	if colored.Bold("x") != ansiBold+"x"+ansiReset {
+		t.Fatalf("Bold mismatch")
+	}
+	if plain.Green("x") != "x" || plain.Red("x") != "x" || plain.Yellow("x") != "x" ||
+		plain.Cyan("x") != "x" || plain.Bold("x") != "x" || plain.Dim("x") != "x" {
+		t.Fatalf("plain helpers must not add ANSI escapes")
+	}
+}
