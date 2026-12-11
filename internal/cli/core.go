@@ -1,0 +1,175 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"clashctl/internal/service"
+	"github.com/spf13/cobra"
+)
+
+func newStartCmd(app *App) *cobra.Command {
+	return &cobra.Command{
+		Use:   "start",
+		Short: "Start the mihomo core process (via launchd if enabled, otherwise detached)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := app.Core.Start(cmd.Context()); err != nil {
+				return err
+			}
+			st, err := app.Core.Status(cmd.Context())
+			if err == nil && st.PID > 0 {
+				fmt.Fprintf(app.Out, "core up (pid %d)\n", st.PID)
+			} else {
+				fmt.Fprintln(app.Out, "core up")
+			}
+			return nil
+		},
+	}
+}
+
+func newStopCmd(app *App) *cobra.Command {
+	return &cobra.Command{
+		Use:   "stop",
+		Short: "Stop the mihomo core process and disable clashctl system proxy",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := app.Core.Stop(cmd.Context()); err != nil {
+				return err
+			}
+			fmt.Fprintln(app.Out, "core stopped; system proxy off")
+			return nil
+		},
+	}
+}
+
+func newRestartCmd(app *App) *cobra.Command {
+	return &cobra.Command{
+		Use:   "restart",
+		Short: "Rebuild/validate runtime config, restart core, and restore system proxy state",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := app.Core.Restart(cmd.Context()); err != nil {
+				return err
+			}
+			fmt.Fprintln(app.Out, "core restarted")
+			return nil
+		},
+	}
+}
+
+func newBootCmd(app *App) *cobra.Command {
+	return &cobra.Command{
+		Use:    "boot",
+		Short:  "Internal launchd entrypoint that supervises mihomo in foreground",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return app.Core.Boot(cmd.Context())
+		},
+	}
+}
+
+func newServiceCmd(app *App) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "service",
+		Short: "Manage launchd background service (local.clashctl)",
+	}
+
+	cmd.AddCommand(
+		&cobra.Command{
+			Use:   "enable",
+			Short: "Install and bootstrap the launchd agent",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, args []string) error {
+				binPath, err := resolveSelfBinary()
+				if err != nil {
+					return err
+				}
+				if !app.Service.IsLoaded(cmd.Context()) {
+					if err := app.Core.StopDirect(cmd.Context()); err != nil {
+						return fmt.Errorf("stop existing core before enabling service: %w", err)
+					}
+				}
+				runAtLoad := app.Config.Service.AutoStart
+				pc := service.PlistConfig{
+					Label:      app.Config.Service.Label,
+					BinaryPath: binPath,
+					LogPath:    filepath.Join(app.Paths.LogsDir, "launchd.log"),
+					RunAtLoad:  &runAtLoad,
+				}
+				if err := app.Service.Enable(cmd.Context(), pc); err != nil {
+					return err
+				}
+				if runAtLoad {
+					if err := app.Core.WaitReady(cmd.Context()); err != nil {
+						return fmt.Errorf("service enabled but core not ready: %w", err)
+					}
+				}
+				fmt.Fprintf(app.Out, "launchd service enabled (%s)\n", app.Config.Service.Label)
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "disable",
+			Short: "Bootout and remove the launchd agent plist",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if err := app.Service.Disable(cmd.Context()); err != nil {
+					return err
+				}
+				fmt.Fprintf(app.Out, "launchd service disabled (%s)\n", app.Config.Service.Label)
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "restart",
+			Short: "Restart the launchd-managed core service",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, args []string) error {
+				return app.Core.Restart(cmd.Context())
+			},
+		},
+		&cobra.Command{
+			Use:   "status",
+			Short: "Show launchd service installation, PID, port, and API status",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, args []string) error {
+				svcInfo, err := app.Service.Status(cmd.Context())
+				if err != nil {
+					return err
+				}
+				coreSt, _ := app.Core.Status(cmd.Context())
+
+				fmt.Fprintf(app.Out, "label:   %s\n", svcInfo.Label)
+				fmt.Fprintf(app.Out, "plist:   %s (%v)\n", svcInfo.PlistPath, svcInfo.PlistExists)
+				fmt.Fprintf(app.Out, "loaded:  %v\n", svcInfo.Loaded)
+				if svcInfo.PID > 0 {
+					fmt.Fprintf(app.Out, "svc pid: %d\n", svcInfo.PID)
+				}
+				if coreSt != nil {
+					fmt.Fprintf(app.Out, "core:    running=%v pid=%d port=%v socket=%v\n",
+						coreSt.Running, coreSt.PID, coreSt.PortOpen, coreSt.SocketUp)
+					if coreSt.Version != "" {
+						fmt.Fprintf(app.Out, "version: %s\n", coreSt.Version)
+					}
+				}
+				return nil
+			},
+		},
+	)
+	return cmd
+}
+
+func resolveSelfBinary() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("resolve executable path: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		return filepath.Abs(exe)
+	}
+	return filepath.Abs(resolved)
+}

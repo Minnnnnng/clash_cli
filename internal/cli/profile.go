@@ -1,0 +1,306 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"clashctl/internal/config"
+	"clashctl/internal/core"
+	"clashctl/internal/obs"
+	"clashctl/internal/profile"
+	"clashctl/internal/ui"
+	"github.com/spf13/cobra"
+)
+
+func newProfileManager(ctx context.Context, app *App) *profile.Manager {
+	reloader := profileReloaderAdapter{client: app.Client}
+	validator := func(tmpPath string) error {
+		bin, err := config.ResolveBinary(app.Config.Core.Binary)
+		if err != nil {
+			// If mihomo is not installed yet during offline setup, fail loudly only if binary was explicitly set.
+			if strings.TrimSpace(app.Config.Core.Binary) != "" {
+				return err
+			}
+			return nil
+		}
+		workdir := app.Config.Core.Workdir
+		if workdir == "" {
+			workdir = app.Paths.RuntimeDir
+		}
+		return core.ValidateConfig(ctx, bin, workdir, tmpPath)
+	}
+	return profile.NewManager(app.Config, app.Paths, reloader, validator)
+}
+
+func newProfileCmd(app *App) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "profile",
+		Short: "Manage profiles, remote subscriptions, diffs, and configuration backups",
+	}
+
+	var addUse bool
+	var addProxy string
+	addCmd := &cobra.Command{
+		Use:   "add <name> <url|file>",
+		Short: "Add a remote subscription URL or local Clash YAML file as a profile",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			mgr := newProfileManager(cmd.Context(), app)
+			p, err := mgr.Add(cmd.Context(), args[0], args[1], addUse, profile.DownloadOptions{
+				ProxyMode: addProxy,
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(app.Out, "added profile %q (%s -> %s)\n", p.Name, p.Type, p.File)
+			return nil
+		},
+	}
+	addCmd.Flags().BoolVar(&addUse, "use", false, "set the newly added profile as active")
+	addCmd.Flags().StringVar(&addProxy, "proxy", "", "subscription download proxy mode (auto|direct|force)")
+
+	var removeForce bool
+	removeCmd := &cobra.Command{
+		Use:     "remove <name>",
+		Aliases: []string{"rm"},
+		Short:   "Remove a profile and its YAML file",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			mgr := newProfileManager(cmd.Context(), app)
+			if err := mgr.Remove(cmd.Context(), args[0], removeForce); err != nil {
+				return err
+			}
+			fmt.Fprintf(app.Out, "removed profile %q\n", args[0])
+			return nil
+		},
+	}
+	removeCmd.Flags().BoolVar(&removeForce, "force", false, "allow removing the active profile")
+
+	listCmd := &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "List configured profiles and subscription usage metadata",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			mgr := newProfileManager(cmd.Context(), app)
+			items, err := mgr.List()
+			if err != nil {
+				return err
+			}
+			if len(items) == 0 {
+				fmt.Fprintln(app.Out, app.Style.Dim("No profiles configured."))
+				return nil
+			}
+			fmt.Fprintf(app.Out, "  %-16s %-8s %-19s %6s  %s\n", "NAME", "TYPE", "UPDATED", "NODES", "SOURCE")
+			for _, it := range items {
+				mark := " "
+				nameDisp := ui.PadWidth(it.Name, 16)
+				if it.IsCurrent {
+					mark = app.Style.Green("*")
+					nameDisp = app.Style.Green(nameDisp)
+				}
+				updated := "-"
+				if it.Updated > 0 {
+					updated = time.Unix(it.Updated, 0).Format("2006-01-02 15:04:05")
+				}
+				src := it.File
+				if it.URL != "" {
+					src = it.URL
+				}
+				fmt.Fprintf(app.Out, "%s %s %-8s %-19s %6d  %s\n", mark, nameDisp, it.Type, updated, it.Nodes, src)
+				if it.Extra.Total > 0 {
+					used := it.Extra.Upload + it.Extra.Download
+					exp := "-"
+					if it.Extra.Expire > 0 {
+						exp = time.Unix(it.Extra.Expire, 0).Format("2006-01-02")
+					}
+					fmt.Fprintf(app.Out, "  %s\n", app.Style.Dim(fmt.Sprintf("quota: %s / %s (expire %s)",
+						obs.FormatBytes(used), obs.FormatBytes(it.Extra.Total), exp)))
+				}
+			}
+			return nil
+		},
+	}
+
+	var useIgnoreScript bool
+	useCmd := &cobra.Command{
+		Use:   "use <name>",
+		Short: "Switch active profile, rebuild runtime config, and hot-reload if running",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			mgr := newProfileManager(cmd.Context(), app)
+			if err := mgr.Use(cmd.Context(), args[0], useIgnoreScript); err != nil {
+				return err
+			}
+			fmt.Fprintf(app.Out, "active profile -> %s\n", app.Style.Green(args[0]))
+			return nil
+		},
+	}
+	useCmd.Flags().BoolVar(&useIgnoreScript, "ignore-script", false, "proceed while ignoring non-trivial Script.js")
+
+	var (
+		updateAll          bool
+		updateProxy        string
+		updateIgnoreScript bool
+	)
+	updateCmd := &cobra.Command{
+		Use:   "update [name]",
+		Short: "Update remote subscription(s), validate, backup, and hot-reload with automatic rollback",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			mgr := newProfileManager(cmd.Context(), app)
+			opts := profile.UpdateOptions{
+				ProxyMode:    updateProxy,
+				IgnoreScript: updateIgnoreScript,
+			}
+			var (
+				results   []*profile.UpdateResult
+				updateErr error
+			)
+			if updateAll {
+				results, updateErr = mgr.UpdateAll(cmd.Context(), opts)
+			} else {
+				target := ""
+				if len(args) == 1 {
+					target = args[0]
+				}
+				var res *profile.UpdateResult
+				res, updateErr = mgr.Update(cmd.Context(), target, opts)
+				if res != nil {
+					results = []*profile.UpdateResult{res}
+				}
+			}
+			for _, r := range results {
+				proxyNote := ""
+				if r.UsedProxy {
+					proxyNote = " (via proxy)"
+				}
+				reloadNote := "saved (core not running)"
+				if r.Reloaded {
+					reloadNote = "reloaded"
+				}
+				fmt.Fprintf(app.Out, "profile %s: nodes %d -> %d, %s%s [backup: %s]\n",
+					app.Style.Green(r.Name), r.OldNodes, r.NewNodes, reloadNote, proxyNote, r.BackupName)
+				for _, w := range r.Warnings {
+					fmt.Fprintf(app.ErrOut, "%s %s\n", app.Style.Yellow("WARN:"), w)
+				}
+			}
+			return updateErr
+		},
+	}
+	updateCmd.Flags().BoolVar(&updateAll, "all", false, "update all remote profiles")
+	updateCmd.Flags().StringVar(&updateProxy, "proxy", "", "download proxy mode (auto|direct|force)")
+	updateCmd.Flags().BoolVar(&updateIgnoreScript, "ignore-script", false, "proceed while ignoring non-trivial Script.js")
+
+	var diffProfileName string
+	diffCmd := &cobra.Command{
+		Use:   "diff [backup-name]",
+		Short: "Compare current profile against latest or specified backup",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			backupName := ""
+			if len(args) == 1 {
+				backupName = args[0]
+			}
+			res, err := profile.DiffProfile(app.Paths, diffProfileName, backupName)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(app.Out, "diff against backup %s:\n", app.Style.Bold(res.BackupName))
+			fmt.Fprintf(app.Out, "  nodes:  %d -> %d (+%d / -%d)\n", res.OldNodes, res.NewNodes, len(res.AddedNodes), len(res.RemovedNodes))
+			fmt.Fprintf(app.Out, "  groups: %d -> %d (+%d / -%d)\n", res.OldGroups, res.NewGroups, len(res.AddedGroups), len(res.RemovedGroups))
+			fmt.Fprintf(app.Out, "  rules:  %d -> %d\n", res.OldRules, res.NewRules)
+			for _, n := range res.AddedNodes {
+				fmt.Fprintf(app.Out, "  %s %s\n", app.Style.Green("+ node:"), n)
+			}
+			for _, n := range res.RemovedNodes {
+				fmt.Fprintf(app.Out, "  %s %s\n", app.Style.Red("- node:"), n)
+			}
+			for _, g := range res.AddedGroups {
+				fmt.Fprintf(app.Out, "  %s %s\n", app.Style.Green("+ group:"), g)
+			}
+			for _, g := range res.RemovedGroups {
+				fmt.Fprintf(app.Out, "  %s %s\n", app.Style.Red("- group:"), g)
+			}
+			return nil
+		},
+	}
+	diffCmd.Flags().StringVar(&diffProfileName, "profile", "", "profile name to diff (default current)")
+
+	var backupList bool
+	backupCmd := &cobra.Command{
+		Use:   "backup",
+		Short: "Create a snapshot backup of current profiles and runtime config (or --list)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if backupList {
+				items, err := profile.ListBackups(app.Paths.BackupsDir)
+				if err != nil {
+					return err
+				}
+				if len(items) == 0 {
+					fmt.Fprintln(app.Out, app.Style.Dim("No backups found."))
+					return nil
+				}
+				for _, b := range items {
+					fmt.Fprintf(app.Out, "%s  (%s)\n", b.Name, b.CreatedAt.Format("2006-01-02 15:04:05"))
+				}
+				return nil
+			}
+			pf, err := config.LoadProfiles(app.Paths.ProfilesFile)
+			if err != nil {
+				return err
+			}
+			activeFile := ""
+			if cur, err := pf.CurrentProfile(); err == nil {
+				activeFile = cur.File
+			}
+			info, err := profile.CreateBackup(app.Paths, activeFile)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(app.Out, "backup created: %s (%s)\n", info.Name, info.Path)
+			return nil
+		},
+	}
+	backupCmd.Flags().BoolVar(&backupList, "list", false, "list existing backups instead of creating one")
+
+	restoreCmd := &cobra.Command{
+		Use:   "restore <backup-name>",
+		Short: "Restore profiles and runtime config from a backup snapshot",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			reloader := profileReloaderAdapter{client: app.Client}
+			paths := app.Paths
+			workdir := app.Config.Core.Workdir
+			if workdir == "" {
+				workdir = paths.RuntimeDir
+			} else {
+				paths.RuntimeDir = workdir
+			}
+			if app.Config.Core.Config != "" {
+				paths.RuntimeConfig = app.Config.Core.Config
+			}
+			validator := func(tmpPath string) error {
+				bin, err := config.ResolveBinary(app.Config.Core.Binary)
+				if err != nil {
+					if strings.TrimSpace(app.Config.Core.Binary) != "" {
+						return err
+					}
+					return nil
+				}
+				return core.ValidateConfig(cmd.Context(), bin, workdir, tmpPath)
+			}
+			if err := profile.RestoreBackup(cmd.Context(), paths, args[0], validator, reloader); err != nil {
+				return err
+			}
+			fmt.Fprintf(app.Out, "restored backup %q\n", args[0])
+			return nil
+		},
+	}
+
+	cmd.AddCommand(addCmd, removeCmd, listCmd, useCmd, updateCmd, diffCmd, backupCmd, restoreCmd)
+	return cmd
+}
