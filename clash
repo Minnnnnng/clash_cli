@@ -1,0 +1,730 @@
+#!/bin/bash
+# shell guard (POSIX syntax, must stay first): when run as `zsh clash` / `sh clash`
+# (sh = bash in posix mode, no <(...)), re-exec under real bash. Typing `clash` in
+# bash/zsh/fish already uses the shebang above.
+if [ -z "$BASH_VERSION" ] || case ":$SHELLOPTS:" in *:posix:*) true ;; *) false ;; esac; then
+  if [ -z "$CLASH_REEXEC" ]; then
+    unset POSIXLY_CORRECT
+    CLASH_REEXEC=1 exec /bin/bash "$0" "$@"
+  fi
+  echo "clash: needs bash (run it directly: clash ...)" >&2; exit 1
+fi
+unset CLASH_REEXEC
+# clash - CLI control for Clash Verge (mihomo external controller at 127.0.0.1:9097)
+# usage: clash on|off|status|nodes/test/use/mode|start/stop|enable/disable
+# NOTE: macOS /bin/bash is 3.2 — no assoc arrays, mapfile, wait -n, ${x,,}
+PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+# ANSI colors, TTY only (pipes stay clean); C_0 empty resets
+if [[ -t 1 ]]; then
+  C_R=$'\e[31m'; C_G=$'\e[32m'; C_Y=$'\e[33m'; C_C=$'\e[36m'
+  C_B=$'\e[1m';  C_D=$'\e[2m';  C_0=$'\e[0m'
+else
+  C_R=''; C_G=''; C_Y=''; C_C=''; C_B=''; C_D=''; C_0=''
+fi
+
+CFG="$HOME/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
+API="http://127.0.0.1:9097"
+TEST_URL="http://www.gstatic.com/generate_204"
+TEST_TIMEOUT=5000
+CORE_BIN="/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"
+CORE_LOG="$CFG/clash-core.log"
+LABEL="local.clash.core"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+RATE_RE='流量倍率:([0-9.]+)$'
+DELAY_RE='"delay":([0-9]+)'
+
+# ---------- context (computed once in the parent shell, inherited by subshells) ----------
+unquote() {  # $1: var name — strip surrounding '..' / ".." and trailing CR/space
+  local __uq="${!1}"
+  __uq="${__uq%$'\r'}"; __uq="${__uq%"${__uq##*[![:space:]]}"}"
+  if [[ "$__uq" == \"*\" || "$__uq" == \'*\' ]]; then __uq="${__uq:1:${#__uq}-2}"; fi
+  printf -v "$1" '%s' "$__uq"
+}
+
+load_ctx() {
+  local s
+  s="$(awk '/^secret:/{sub(/^secret:[ \t]*/, ""); print; exit}' "$CFG/clash-verge.yaml" 2>/dev/null)"
+  unquote s
+  HDR="Authorization: Bearer $s"
+  PORT="$(awk '/^verge_mixed_port:/{print $2; exit}' "$CFG/verge.yaml" 2>/dev/null)"
+  [[ "$PORT" =~ ^[0-9]+$ ]] || PORT="$(awk '/^mixed-port:/{print $2; exit}' "$CFG/clash-verge.yaml" 2>/dev/null)"
+  [[ "$PORT" =~ ^[0-9]+$ ]] || PORT=7897
+}
+
+need_jq() { command -v jq >/dev/null || { echo "jq not found (brew install jq)"; exit 1; }; }
+
+api()  { curl -sS -m 15 -H "$HDR" "$API$1"; }
+send() { curl -sS -m 15 -H "$HDR" -H 'Content-Type: application/json' -X "$1" -d "$2" -o /dev/null -w '%{http_code}' "$API$3"; }
+uri()  { jq -rn --arg v "$1" '$v|@uri'; }
+json_str() { jq -rn --arg v "$1" '$v|tojson'; }
+
+# Selector groups in config order. /proxies is a Go map → keys come back alphabetically,
+# so config order is taken from GLOBAL.all; falls back to key order if GLOBAL is absent.
+JQ_DEFS='
+def selectors: .proxies as $p
+  | (if $p.GLOBAL.all then [$p.GLOBAL.all[] | select($p[.].type == "Selector")]
+     else [] end) as $o
+  | if ($o | length) > 0 then $o
+    else [$p | to_entries[] | select(.value.type == "Selector" and .key != "GLOBAL") | .key] end;
+def defgroup: selectors[0] // empty;
+'
+
+core_up()      { curl -sS -m 2 -H "$HDR" "$API/version" >/dev/null 2>&1; }
+proxy_up()     { nc -z -G 1 127.0.0.1 "$PORT" >/dev/null 2>&1; }
+core_pids()    { ps -axo pid=,user=,comm= | awk '$NF ~ /(^|\/)verge-mihomo$/ {print $1":"$2}'; }
+agent_loaded() { launchctl print "gui/$UID/$LABEL" >/dev/null 2>&1; }
+gui_running()  { pgrep -x clash-verge >/dev/null; }
+
+wait_ports() {  # $1: tries (0.5s each)
+  local i=0
+  while (( i++ < ${1:-20} )); do
+    core_up && proxy_up && return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+agent_unload() {  # bootout is async; a quick re-bootstrap otherwise fails with EIO
+  launchctl bootout "gui/$UID/$LABEL" 2>/dev/null || return 0
+  local i=0
+  while agent_loaded && (( i++ < 40 )); do sleep 0.25; done
+}
+
+# fail fast with a hint when the core/API is down (nodes/test/use/mode/tun)
+need_core() { core_up || { echo "${C_R}core not running${C_0} — clash start"; exit 1; }; }
+
+# ---------- formatting (pure bash, no forks; results via printf -v into $1) ----------
+disp_width() {  # $1: out var, $2: text → display width, CJK (3-byte UTF-8) counted as 2
+  local LC_ALL=C s="$2"
+  local a="${s//[^[:ascii:]]/}"
+  printf -v "$1" '%d' $(( ${#a} + 2 * ((${#s} - ${#a}) / 3) ))
+}
+
+disp_pad() {  # $1: out var, $2: text, $3: columns
+  local w; disp_width w "$2"
+  local pad=$(( $3 - w )); (( pad < 1 )) && pad=1
+  printf -v "$1" '%s%*s' "$2" "$pad" ""
+}
+
+color_delay() {  # $1: out var, $2: "79ms" | "-" | "FAIL" → right-justified (7) colored
+  local v="${2:--}" c=""
+  if [[ "$v" == "-" ]]; then c="$C_D"
+  elif [[ "$v" == "FAIL" ]]; then c="$C_R"
+  else
+    local n="${v%ms}"
+    [[ "$n" =~ ^[0-9]+$ ]] || n=99999
+    if   (( n <= 150 )); then c="$C_G"
+    elif (( n <= 300 )); then c="$C_Y"
+    else c="$C_R"; fi
+  fi
+  printf -v "$1" '%s%7s%s' "$c" "$v" "$C_0"
+}
+
+color_rate() {  # $1: out var, $2: "0.5" | "1" | "2" | "-" → right-justified (5) colored
+  local v="${2:--}" c=""
+  if [[ "$v" == "-" ]]; then c="$C_D"
+  elif [[ "$v" == 0.* ]]; then c="$C_C"
+  elif [[ "$v" != "1" ]]; then c="$C_Y"
+  fi
+  printf -v "$1" '%s%5s%s' "$c" "$v" "$C_0"
+}
+
+# $1: out var, $2: display name, $3: 1 → red ← after the name (4-space gap); pads to 34 cols
+name_field() {
+  local w; disp_width w "$2"
+  local pad=$(( 34 - w ))
+  if [[ "$3" == 1 ]]; then
+    (( pad -= 6 )); (( pad < 1 )) && pad=1      # 4-space gap + 2-col arrow
+    printf -v "$1" '%s%s%s    %s←%s%*s' "$C_R" "$2" "$C_0" "$C_R" "$C_0" "$pad" ""
+  else
+    (( pad < 1 )) && pad=1
+    printf -v "$1" '%s%*s' "$2" "$pad" ""
+  fi
+}
+
+split_name() {  # $1: node name → sets DISP (name without rate suffix) and RATE ("-" if none)
+  DISP="${1%-流量倍率:*}"
+  RATE="-"; [[ "$1" =~ $RATE_RE ]] && RATE="${BASH_REMATCH[1]}"
+}
+
+tun_stc() {  # $1: "true" | "false" → colored on/off
+  if [[ "$1" == true ]]; then printf '%son%s' "$C_G" "$C_0"
+  else printf '%soff%s' "$C_R" "$C_0"; fi
+}
+
+# ---------- system proxy ----------
+services() { networksetup -listallnetworkservices 2>/dev/null | tail -n +2 | grep -v '^\*'; }
+# $1: -getwebproxy | -getsecurewebproxy, $2: service → "Enabled Server Port"
+proxy_get() { networksetup "$1" "$2" 2>/dev/null | awk '/^Enabled:/{e=$2} /^Server:/{s=$2} /^Port:/{p=$2} END{print e" "s" "p}'; }
+
+cmd_on() {
+  local s e h p
+  while IFS= read -r s; do
+    [[ -z "$s" ]] && continue
+    read -r e h p <<<"$(proxy_get -getwebproxy "$s")"
+    if [[ "$h" != 127.0.0.1 || "$p" != "$PORT" ]]; then
+      networksetup -setwebproxy "$s" 127.0.0.1 "$PORT" >/dev/null     # also enables
+    elif [[ "$e" != Yes ]]; then
+      networksetup -setwebproxystate "$s" on >/dev/null
+    fi
+    read -r e h p <<<"$(proxy_get -getsecurewebproxy "$s")"
+    if [[ "$h" != 127.0.0.1 || "$p" != "$PORT" ]]; then
+      networksetup -setsecurewebproxy "$s" 127.0.0.1 "$PORT" >/dev/null
+    elif [[ "$e" != Yes ]]; then
+      networksetup -setsecurewebproxystate "$s" on >/dev/null
+    fi
+    printf 'proxy %son%s  → %s (127.0.0.1:%s)\n' "$C_G" "$C_0" "$s" "$PORT"
+  done < <(services)
+}
+
+cmd_off() {
+  local s e h p
+  while IFS= read -r s; do
+    [[ -z "$s" ]] && continue
+    read -r e h p <<<"$(proxy_get -getwebproxy "$s")"
+    [[ "$h" != 127.0.0.1 ]] && continue
+    networksetup -setwebproxystate       "$s" off >/dev/null
+    networksetup -setsecurewebproxystate "$s" off >/dev/null
+    printf 'proxy %soff%s → %s\n' "$C_Y" "$C_0" "$s"
+  done < <(services)
+}
+
+cmd_status() {
+  local s e h p shown=0 stc
+  while IFS= read -r s; do
+    [[ -z "$s" ]] && continue
+    read -r e h p <<<"$(proxy_get -getwebproxy "$s")"
+    [[ "$h" != 127.0.0.1 ]] && continue
+    shown=1
+    if [[ "$e" == Yes ]]; then stc="${C_G}Yes${C_0}"; else stc="${C_R}${e:-?}${C_0}"; fi
+    [[ "$p" != "$PORT" ]] && stc="$stc ${C_Y}(port $p ≠ mixed-port $PORT — clash on)${C_0}"
+    echo "system proxy [$s]: $stc"
+  done < <(services)
+  (( shown )) || echo "system proxy: ${C_R}not set${C_0} (clash on)"
+  core_up || { echo "core: ${C_R}down${C_0} (clash start)"; return 0; }
+  need_jq
+  local cfg mode tun
+  cfg="$(api /configs)"
+  IFS=$'\t' read -r mode tun <<<"$(jq -r '[.mode, (.tun.enable // false)] | @tsv' <<<"$cfg")"
+  echo "core mode: ${C_B}${mode}${C_0}，tun: $(tun_stc "$tun")"
+  local k n
+  while IFS=$'\t' read -r k n; do
+    [[ -z "$k" ]] && continue
+    printf '  %s → %s%s%s\n' "$k" "$C_G" "$n" "$C_0"
+  done < <(api /proxies | jq -r "$JQ_DEFS"' . as $r | selectors[] | "\(.)\t\($r.proxies[.].now)"')
+}
+
+# ---------- nodes / test / use / mode / tun ----------
+cmd_nodes() {
+  need_jq; need_core
+  local out
+  out="$(api /proxies | jq -r --arg g "${1:-}" "$JQ_DEFS"'
+    . as $root |
+    (if $g == "" then defgroup else $g end) as $g |
+    .proxies[$g] as $grp |
+    if $grp == null or ($grp.all | type) != "array" then "ERR\tno such group: \($g)"
+    else
+      $grp.all | to_entries[] |
+      .value as $n |
+      (if $grp.now == $n then ">" else "." end) as $mk |
+      (($root.proxies[$n].history // []) | last
+        | if . == null then "-" elif .delay > 0 then "\(.delay)ms" else "FAIL" end) as $d |
+      [(.key + 1 | tostring), $mk, $d, $n] | @tsv
+    end')"
+  [[ -n "$out" ]] || { echo "no selector group found"; exit 1; }
+  if [[ "$out" == ERR$'\t'* ]]; then echo "${out#ERR?}"; exit 1; fi
+  local i mk d n mkc row rc dc
+  while IFS=$'\t' read -r i mk d n; do
+    [[ -z "$i" ]] && continue
+    split_name "$n"
+    if [[ "$mk" == ">" ]]; then mkc="${C_G}>${C_0}"; else mkc=" "; fi
+    disp_pad row "$DISP" 34; color_rate rc "$RATE"; color_delay dc "$d"
+    printf '%4d %s  %s %s %s\n' "$i" "$mkc" "$row" "$rc" "$dc"
+  done <<<"$out"
+}
+
+cmd_test() {
+  need_jq; need_core
+  local pdata g list now
+  pdata="$(api /proxies)"
+  g="${1:-}"
+  [[ -n "$g" ]] || g="$(jq -r "$JQ_DEFS defgroup" <<<"$pdata")"
+  # one jq pass: name + url-encoded name (no per-node jq forks)
+  list="$(jq -r --arg g "$g" '.proxies[$g] | select(. != null) | (.all // [])[] | [., @uri] | @tsv' <<<"$pdata")"
+  [[ -z "$list" ]] && { echo "no such group: $g"; exit 1; }
+  now="$(jq -r --arg g "$g" '.proxies[$g].now // empty' <<<"$pdata")"
+  local total; total="$(grep -c . <<<"$list")"
+  local tmpd; tmpd="$(mktemp -d)"
+  trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$tmpd"' EXIT
+  trap 'exit 130' INT TERM
+  local turl; turl="$(uri "$TEST_URL")"
+  local cmax=$(( TEST_TIMEOUT / 1000 + 5 ))
+  local hrow; disp_pad hrow "节点" 34
+  echo "== ${g}：${total} 个节点并发测速，逐个出结果"
+  printf '%s%4s  %s  倍率    延迟%s\n' "$C_D" "ID" "$hrow" "$C_0"
+  local i=0 n en cur nf rc
+  while IFS=$'\t' read -r n en; do
+    [[ -z "$n" ]] && continue
+    i=$((i+1))
+    split_name "$n"
+    cur=0; [[ -n "$now" && "$n" == "$now" ]] && cur=1
+    name_field nf "$DISP" "$cur"; color_rate rc "$RATE"   # formatted in parent, before fork
+    (
+      out="$(curl -sS -m "$cmax" -H "$HDR" "$API/proxies/$en/delay?url=$turl&timeout=$TEST_TIMEOUT" 2>/dev/null)"
+      if [[ "$out" =~ $DELAY_RE ]] && (( BASH_REMATCH[1] > 0 )); then
+        d="${BASH_REMATCH[1]}"
+        color_delay dc "${d}ms"
+        printf '%4d  %s %s %s\n' "$i" "$nf" "$rc" "$dc"
+        printf '%s\t%s\t%s\t%s\t%s\n' "$d" "$i" "$RATE" "$DISP" "$cur" >> "$tmpd/ok"
+      else
+        color_delay dc FAIL
+        printf '%4d  %s %s %s\n' "$i" "$nf" "$rc" "$dc"
+      fi
+    ) &
+  done <<<"$list"
+  wait
+  if [[ -s "$tmpd/ok" ]]; then
+    echo
+    printf '%s\n' "${C_B}最快 5 个：${C_0}"
+    local d i2 rate2 disp2 cur2 dc
+    while IFS=$'\t' read -r d i2 rate2 disp2 cur2; do
+      name_field nf "$disp2" "${cur2:-0}"; color_rate rc "$rate2"; color_delay dc "${d}ms"
+      printf '%4d  %s %s %s\n' "$i2" "$nf" "$rc" "$dc"
+    done < <(sort -n -k1,1 "$tmpd/ok" | head -5)
+  fi
+}
+
+cmd_use() {
+  need_jq; need_core
+  local proxies g pat
+  proxies="$(api /proxies)"
+  if [[ $# -eq 1 ]]; then              # clash use <ID|子串> → default group
+    g="$(jq -r "$JQ_DEFS defgroup" <<<"$proxies")"
+    pat="$1"
+  else
+    g="${1:-}"; shift; pat="$*"
+  fi
+  [[ -z "$g" || -z "$pat" ]] && { echo "usage: clash use [组] <序号|节点子串>"; exit 2; }
+  local match
+  if [[ "$pat" =~ ^[0-9]+$ ]]; then
+    match="$(jq -r --arg g "$g" --argjson i "$((10#$pat))" '
+      .proxies[$g] as $grp |
+      if $grp == null then "NO_GROUP"
+      elif $grp.type != "Selector" then "NOT_SELECTOR:" + $grp.type
+      elif $i < 1 or $i > ($grp.all | length) then "NO_MATCH"
+      else $grp.all[$i - 1] end' <<<"$proxies")"
+  else
+    # literal substring (not regex); exact name wins; falls back to case-insensitive
+    match="$(jq -r --arg g "$g" --arg p "$pat" '
+      .proxies[$g] as $grp |
+      if $grp == null then "NO_GROUP"
+      elif $grp.type != "Selector" then "NOT_SELECTOR:" + $grp.type
+      elif ($grp.all | index($p)) != null then $p
+      else
+        ($grp.all | map(select(contains($p)))) as $m0 |
+        (if ($m0 | length) > 0 then $m0
+         else ($p | ascii_downcase) as $lp | $grp.all | map(select(ascii_downcase | contains($lp))) end) as $m |
+        if ($m | length) == 0 then "NO_MATCH"
+        elif ($m | length) > 1 then "AMBIGUOUS\t" + ($m | join("\t"))
+        else $m[0] end end' <<<"$proxies")"
+  fi
+  case "$match" in
+    NO_GROUP)        echo "no such group: $g"; exit 1 ;;
+    NO_MATCH)        echo "no node matches: $pat (in $g)"; exit 1 ;;
+    NOT_SELECTOR:*)  echo "$g is ${match#NOT_SELECTOR:}, not selectable"; exit 1 ;;
+    AMBIGUOUS*)      echo "ambiguous match:"; printf '%s\n' "${match#AMBIGUOUS?}" | tr '\t' '\n' | sed 's/^/  /'; exit 1 ;;
+  esac
+  local code
+  code="$(send PUT "{\"name\":$(json_str "$match")}" "/proxies/$(uri "$g")")"
+  [[ "$code" == 204 ]] || { echo "switch failed (HTTP $code)"; exit 1; }
+  printf '%s → %s%s%s\n' "$g" "$C_G" "$match" "$C_0"
+}
+
+cmd_mode() {
+  need_jq; need_core
+  local m
+  if [[ -z "${1:-}" ]]; then
+    api /configs | jq -r .mode
+    return 0
+  fi
+  case "$1" in
+    rule|r)   m=rule ;;
+    global|g) m=global ;;
+    direct|d) m=direct ;;
+    *) echo "mode: rule|global|direct"; exit 2 ;;
+  esac
+  [[ "$(send PATCH "{\"mode\":\"$m\"}" /configs)" == 204 ]] \
+    || { echo "mode switch failed"; exit 1; }
+  printf 'mode → %s%s%s\n' "$C_B" "$m" "$C_0"
+}
+
+cmd_tun() {
+  need_jq; need_core
+  local t="" st
+  case "${1:-}" in
+    "") ;;
+    on)  t=true ;;
+    off) t=false ;;
+    *)   echo "usage: clash tun [on|off]"; exit 2 ;;
+  esac
+  if [[ -z "$t" ]]; then
+    echo "tun: $(tun_stc "$(api /configs | jq -r '.tun.enable // false')")"
+    return 0
+  fi
+  if [[ "$t" == true ]]; then
+    local cuser; cuser="$(core_pids | head -1)"; cuser="${cuser#*:}"
+    if [[ "$cuser" != root ]]; then
+      echo "tun needs a root core — mihomo runs as '${cuser:-?}'; macOS refuses utun without root"
+      echo "  fix: GUI 服务模式（root 核心），或 sudo 手动启动核心"
+      exit 1
+    fi
+  fi
+  [[ "$(send PATCH "{\"tun\":{\"enable\":$t}}" /configs)" == 204 ]] \
+    || { echo "tun switch failed"; exit 1; }
+  st="$(api /configs | jq -r '.tun.enable // false')"    # mihomo rolls back on failure — re-read to confirm
+  [[ "$st" == "$t" ]] || { echo "mihomo rejected tun $1 (see $CORE_LOG)"; exit 1; }
+  if [[ "$t" == true ]]; then
+    printf 'tun → %son%s（auto-route 接管路由，系统代理可关：clash off）\n' "$C_G" "$C_0"
+  else
+    printf 'tun → %soff%s\n' "$C_Y" "$C_0"
+  fi
+}
+
+# ---------- core process ----------
+# internal: invoked by launchd (RunAtLoad). owns the core process; exits 0 to not respawn
+cmd_boot() {
+  gui_running && exit 0                        # GUI owns the core
+  core_up && exit 0
+  [[ -x "$CORE_BIN" ]] || exit 0
+  "$CORE_BIN" -d "$CFG" -f "$CFG/clash-verge.yaml" >>"$CORE_LOG" 2>&1 &
+  local mpid=$!
+  # forward launchd's SIGTERM (bootout) to the core and exit cleanly
+  trap 'kill -TERM "$mpid" 2>/dev/null; wait "$mpid" 2>/dev/null; exit 0' TERM INT HUP
+  if ! wait_ports 30; then
+    kill -TERM "$mpid" 2>/dev/null; wait "$mpid" 2>/dev/null
+    exit 1                                     # non-zero → launchd retries after ThrottleInterval
+  fi
+  cmd_on >/dev/null                            # system proxy on, like the GUI did
+  wait "$mpid"
+}
+
+cmd_enable() {
+  local self
+  self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
+  mkdir -p "$HOME/Library/LaunchAgents"
+  cat > "$PLIST" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>$self</string>
+    <string>boot</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key>
+  <dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>10</integer>
+</dict>
+</plist>
+PLIST
+  plutil -lint "$PLIST" >/dev/null || { echo "generated plist is invalid: $PLIST"; exit 1; }
+  # hand any manually-started core over to launchd
+  if core_up && ! agent_loaded; then
+    pkill -x verge-mihomo 2>/dev/null
+    local i=0
+    while core_up && (( i++ < 20 )); do sleep 0.5; done
+  fi
+  agent_unload
+  launchctl bootstrap "gui/$UID" "$PLIST" || { echo "launchctl bootstrap failed"; exit 1; }
+  wait_ports 20 && echo "autostart enabled + core up (launchd: $LABEL)" \
+    || { echo "agent loaded but ports not ready; see $CORE_LOG"; exit 1; }
+}
+
+cmd_disable() {
+  agent_unload
+  rm -f "$PLIST"
+  echo "autostart removed (launchd-owned core stopped; run clash stop if one still runs)"
+}
+
+cmd_start() {
+  core_up && { echo "core already running (api ok)"; return 0; }
+  if gui_running; then
+    echo "GUI is running but core is not — quit GUI first, or start it from the tray"; exit 1
+  fi
+  [[ -x "$CORE_BIN" ]] || { echo "core binary not found: $CORE_BIN"; exit 1; }
+  local via_agent=0
+  if [[ -f "$PLIST" ]]; then
+    via_agent=1
+    agent_loaded || launchctl bootstrap "gui/$UID" "$PLIST"   # RunAtLoad starts it
+    launchctl kickstart "gui/$UID/$LABEL" 2>/dev/null          # no-op if already running
+  else
+    nohup "$CORE_BIN" -d "$CFG" -f "$CFG/clash-verge.yaml" >>"$CORE_LOG" 2>&1 &
+  fi
+  if wait_ports 20; then
+    (( via_agent )) || cmd_on >/dev/null       # agent path: cmd_boot turns it on
+    echo "core up (pid $(pgrep -x verge-mihomo | tr '\n' ' ' | sed 's/ $//')), system proxy on"
+    return 0
+  fi
+  echo "core started but ports not ready; check $CORE_LOG"; exit 1
+}
+
+cmd_stop() {
+  if gui_running; then
+    echo "GUI is running — core belongs to it; quit the GUI instead"; exit 1
+  fi
+  local msg=""
+  if agent_loaded; then
+    agent_unload
+    msg="core stopped (agent unloaded; autostart still on for next login — clash disable to remove)"
+  fi
+  if pgrep -x verge-mihomo >/dev/null; then      # manually started (or left-over) core
+    pkill -x verge-mihomo 2>/dev/null
+    local i=0
+    while pgrep -x verge-mihomo >/dev/null && (( i++ < 20 )); do sleep 0.5; done
+    if pgrep -x verge-mihomo >/dev/null; then
+      echo "core still running: $(core_pids | tr '\n' ' ')(root core? sudo pkill verge-mihomo)"; exit 1
+    fi
+    [[ -n "$msg" ]] || msg="core stopped"
+  fi
+  [[ -n "$msg" ]] || msg="core not running"
+  cmd_off >/dev/null                             # don't leave the system pointing at a dead port
+  echo "$msg; system proxy off"
+}
+
+# ---------- subscription update (headless) ----------
+split_yaml() {  # $1: yaml file, $2: dir → $2/<key> per top-level block (col-0 "-" list items stay attached), $2/.keys order
+  mkdir -p "$2"
+  : > "$2/.keys"
+  awk -v d="$2" '
+    /^---/ || /^\.\.\./ { next }
+    /^#/ { next }
+    /^-/ { if (cur != "") print $0 > cur; next }
+    /^[^[:space:]-]/ {
+      key = $0; sub(/:.*/, "", key)
+      if (!(key in seen)) { seen[key] = 1; print key >> (d "/.keys") }
+      cur = d "/" key
+      print $0 > cur
+      next
+    }
+    cur != "" { print $0 > cur }
+  ' "$1"
+}
+
+merge_yaml() {  # $1 old profile, $2 generated, $3 new subscription, $4 out — infer Verge's overlay by diffing old profile vs generated
+  local op="$1" gn="$2" np="$3" out="$4" td k
+  local content=" proxies proxy-groups rules rule-providers sub-rules proxy-providers hosts "
+  td="$(mktemp -d)" || return 1
+  split_yaml "$op" "$td/op" && split_yaml "$gn" "$td/gn" && split_yaml "$np" "$td/np" \
+    || { rm -rf "$td"; return 1; }
+  {
+    while IFS= read -r k; do
+      if [[ "$content" == *" $k "* ]]; then
+        [[ -f "$td/np/$k" ]] && { cat "$td/np/$k"; echo; }
+      elif [[ -f "$td/np/$k" ]]; then
+        if [[ ! -f "$td/op/$k" ]] || cmp -s "$td/gn/$k" "$td/op/$k"; then
+          cat "$td/np/$k"; echo                    # new key, or Verge passthrough → fresh value
+        else
+          cat "$td/gn/$k"; echo                    # Verge overrode → keep generated
+        fi
+      elif [[ -f "$td/op/$k" ]] && cmp -s "$td/gn/$k" "$td/op/$k"; then
+        :                                          # subscription dropped a passthrough key
+      else
+        cat "$td/gn/$k"; echo                      # Verge-injected / overridden → keep
+      fi
+    done < "$td/gn/.keys"
+    while IFS= read -r k; do
+      [[ -f "$td/gn/$k" ]] && continue
+      [[ "$content" != *" $k "* && -f "$td/op/$k" ]] && continue   # Verge dropped it before → keep dropped
+      cat "$td/np/$k"; echo                        # content key or newly added by the subscription
+    done < "$td/np/.keys"
+  } > "$out"
+  rm -rf "$td"
+}
+
+yaml_proxies_count() {  # $1: yaml file → length of the top-level proxies list (first item's indent defines the level)
+  awk '
+    /^proxies:[[:space:]]*$/ { f = 1; next }
+    f && /^[^[:space:]-]/ { f = 0 }
+    f && /^ *- / {
+      match($0, /^ */)
+      if (ind == "") ind = RLENGTH
+      if (RLENGTH == ind) c++
+      next
+    }
+    END { print c + 0 }
+  ' "$1"
+}
+
+chain_trivial() {  # $1: dir, $2: file → echoes the name if the enhance chain does real work
+  local f="$1/$2" norm
+  [[ -f "$f" ]] || return 0
+  if [[ "$2" == *.js ]]; then
+    norm="$(sed 's|//.*||' "$f" | tr -d '[:space:]')"
+    [[ "$norm" != "functionmain(config,profileName){returnconfig;}" ]] && echo "$2"
+  else
+    awk '
+      /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+      /^(prepend|append|delete): \[\]$/ { next }
+      /^profile:$/ { next }
+      /^[[:space:]]*store-selected: true[[:space:]]*$/ { next }
+      { exit 1 }
+    ' "$f" || echo "$2"
+  fi
+}
+
+prof_get() {  # $1: uid, $2: key → value of that key inside the profile item (quotes stripped)
+  local v
+  v="$(awk -v u="$1" -v k="$2" '
+    /^-/ { a = ($0 ~ ("^- uid: [\"\047]?" u "[\"\047]?[[:space:]]*$")) }
+    a && $1 == (k ":") { v = $0; sub(/^[ \t]*[^:]+:[ \t]*/, "", v); print v; exit }
+  ' "$CFG/profiles.yaml")"
+  unquote v
+  printf '%s' "$v"
+}
+
+patch_profiles() {  # $1: profiles.yaml, $2: uid, $3: subscription-userinfo header value
+  awk -v uid="$2" -v ui="$3" -v now="$(date +%s)" '
+    BEGIN {
+      n = split(ui, a, ";")
+      for (i = 1; i <= n; i++) {
+        split(a[i], kv, "=")
+        gsub(/^[ \t]+|[ \t\r]+$/, "", kv[1]); gsub(/^[ \t]+|[ \t\r]+$/, "", kv[2])
+        if (kv[1] != "" && kv[2] ~ /^[0-9]+$/) m[kv[1]] = kv[2]
+      }
+    }
+    /^-/ { active = ($0 ~ ("^- uid: [\"\047]?" uid "[\"\047]?[[:space:]]*$")) }
+    active && $1 == "updated:" { print "  updated: " now; next }
+    active && $1 == "upload:"   && ("upload" in m)   { print "    upload: " m["upload"]; next }
+    active && $1 == "download:" && ("download" in m) { print "    download: " m["download"]; next }
+    active && $1 == "total:"    && ("total" in m)    { print "    total: " m["total"]; next }
+    active && $1 == "expire:"   && ("expire" in m)   { print "    expire: " m["expire"]; next }
+    { print }
+  ' "$1" > "$1.tmp" && mv "$1.tmp" "$1"
+}
+
+cmd_update() {
+  gui_running && { echo "GUI is running — quit it first (订阅由 GUI 管理)"; exit 1; }
+  [[ -x "$CORE_BIN" ]] || { echo "core binary not found: $CORE_BIN"; exit 1; }
+  local P="$CFG/profiles" cur type url name chains bad c
+  cur="$(awk '/^current:/{sub(/^current:[ \t]*/, ""); print; exit}' "$CFG/profiles.yaml")"
+  unquote cur
+  [[ -n "$cur" ]] || { echo "no current profile in profiles.yaml"; exit 1; }
+  type="$(prof_get "$cur" type)"
+  [[ "$type" == remote ]] || { echo "current profile is not a remote subscription"; exit 1; }
+  url="$(prof_get "$cur" url)"
+  [[ -n "$url" ]] || { echo "profile $cur has no subscription URL"; exit 1; }
+  name="$(prof_get "$cur" name)"
+  chains="$(awk -v u="$cur" '
+    /^-/ { a = ($0 ~ ("^- uid: [\"\047]?" u "[\"\047]?[[:space:]]*$")) }
+    a && $1 ~ /^(merge|rules|proxies|groups):$/ { gsub(/["\047]/, "", $2); print "c " $2 ".yaml" }
+    a && $1 == "script:" { gsub(/["\047]/, "", $2); print "c " $2 ".js" }
+  ' "$CFG/profiles.yaml")"
+  bad=""
+  while read -r _ c; do [[ -n "$c" ]] && bad="$bad $(chain_trivial "$P" "$c")"; done <<<"$chains"
+  bad="$bad $(chain_trivial "$P" "Merge.yaml") $(chain_trivial "$P" "Script.js")"
+  if [[ -n "${bad// /}" ]]; then
+    echo "非空增强链（$(printf '%s' "$bad" | tr -s ' ' | sed 's/^ //; s/ $//; s/ /、/g')）headless 无法重放 — 开一次 GUI 更新订阅"
+    exit 1
+  fi
+  local prof="$P/$cur.yaml"
+  [[ -f "$prof" && -f "$CFG/clash-verge.yaml" ]] || { echo "missing $prof or clash-verge.yaml"; exit 1; }
+  local d hdrs userinfo new="$CFG/clash-verge.yaml.new"
+  d="$(mktemp)"; hdrs="$(mktemp)"
+  trap 'rm -f "$d" "$hdrs" "$new"' EXIT
+  echo "downloading subscription [$name] ..."
+  curl -fsSL -m 60 -A "clash-verge/v2.4.2" -D "$hdrs" -o "$d" "$url" 2>/dev/null
+  grep -q '^proxies:' "$d" 2>/dev/null \
+    || curl -fsSL -m 60 -x "http://127.0.0.1:$PORT" -A "clash-verge/v2.4.2" -D "$hdrs" -o "$d" "$url" 2>/dev/null
+  grep -q '^proxies:' "$d" 2>/dev/null || { echo "download failed or not a clash config"; exit 1; }
+  userinfo="$(awk -F': *' 'tolower($1)=="subscription-userinfo"{gsub(/\r/,""); print $2; exit}' "$hdrs")"
+  local old_n new_n tout
+  old_n="$(yaml_proxies_count "$prof")"
+  new_n="$(yaml_proxies_count "$d")"
+  merge_yaml "$prof" "$CFG/clash-verge.yaml" "$d" "$new" || { echo "merge failed"; exit 1; }
+  if ! tout="$("$CORE_BIN" -t -d "$CFG" -f "$new" 2>&1)"; then
+    echo "mihomo -t rejected the rebuilt config:"; printf '%s\n' "$tout" | tail -3
+    exit 1
+  fi
+  cp -p "$CFG/clash-verge.yaml" "$CFG/clash-verge.yaml.bak"
+  cp -p "$prof" "$prof.bak"
+  cp -p "$CFG/profiles.yaml" "$CFG/profiles.yaml.bak"
+  mv "$new" "$CFG/clash-verge.yaml"
+  chmod 644 "$CFG/clash-verge.yaml"
+  cp "$d" "$prof"
+  patch_profiles "$CFG/profiles.yaml" "$cur" "$userinfo"
+  if core_up; then
+    local code
+    need_jq
+    code="$(send PUT "{\"path\":$(json_str "$CFG/clash-verge.yaml")}" /configs)"
+    if [[ "$code" != 204 ]]; then
+      cp -p "$CFG/clash-verge.yaml.bak" "$CFG/clash-verge.yaml"
+      cp -p "$prof.bak" "$prof"
+      cp -p "$CFG/profiles.yaml.bak" "$CFG/profiles.yaml"
+      echo "reload failed (HTTP $code) — rolled back to previous config"; exit 1
+    fi
+    echo "nodes: $old_n → $new_n; core reloaded (selections kept by name)"
+  else
+    echo "nodes: $old_n → $new_n; core not running — applies on next clash start"
+  fi
+}
+
+usage() {
+  cat <<'EOF'
+clash — Clash Verge / mihomo CLI（控制面 127.0.0.1:9097）
+
+代理开关
+  clash on | off              开/关系统代理（不动核心）
+  clash status                系统代理状态 + 模式/TUN + 各策略组当前节点
+
+节点与策略
+  clash nodes [组]            节点列表：ID、名称、倍率、最近延迟；> 为当前选择
+  clash test [组]             并发测速，逐个出结果，结尾附最快 5 名；当前节点标红色 ←
+  clash use <ID|子串>         切到默认组的指定节点，如 clash use 24
+  clash use <组> <ID|子串>    指定组；子串须唯一匹配（大小写不敏感），如 clash use Proxy 日本-OS-1
+  clash mode [r|g|d]          查看或切换 rule / global / direct
+
+TUN 与订阅
+  clash tun [on|off]          查看或开关 TUN；开启后接管路由，系统代理可关
+  clash update                更新订阅并热重载，无需开 GUI
+
+核心进程（headless，无 GUI）
+  clash start | stop          拉起/停掉核心，同时开/关系统代理；已 enable 时经 launchd 托管
+  clash enable | disable      安装/移除开机自启
+
+注意
+  - TUN 需 root 核心：本脚本以当前用户跑核心，tun on 会拒绝并提示办法
+    （GUI 服务模式，或 sudo 启动核心）；off 随时可关
+  - clash update 自带校验和备份（*.bak），失败自动回滚，节点选择保留；
+    GUI 在跑或增强链（merge/script/扩展项）非空时拒绝，需开一次 GUI 更新
+  - GUI 在跑时核心归它管，start/stop 拒绝执行；开 GUI 前先 clash stop（端口冲突）
+  - enable 后登录自动拉核心开代理，崩溃自动重启；stop 只停本次，disable 才移除自启
+  - 彩色仅终端，管道输出纯文本；ID 是组内序号，订阅更新后会漂移，切完用 status 确认
+EOF
+}
+
+case "${1:-}" in
+  ""|-h|--help|help) usage; exit 0 ;;
+esac
+load_ctx
+case "$1" in
+  on)      cmd_on ;;
+  off)     cmd_off ;;
+  status)  cmd_status ;;
+  nodes)   shift; cmd_nodes "$@" ;;
+  test)    shift; cmd_test "$@" ;;
+  use)     shift; cmd_use "$@" ;;
+  mode)    shift; cmd_mode "$@" ;;
+  tun)     shift; cmd_tun "$@" ;;
+  update)  cmd_update ;;
+  start)   cmd_start ;;
+  stop)    cmd_stop ;;
+  enable)  cmd_enable ;;
+  disable) cmd_disable ;;
+  boot)    cmd_boot ;;
+  *)       echo "unknown command: $1"; echo; usage; exit 2 ;;
+esac
