@@ -1,0 +1,668 @@
+package tui
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"clashctl/internal/mihomo"
+	"clashctl/internal/obs"
+)
+
+type inspectSubView int
+
+const (
+	inspectConnections inspectSubView = iota
+	inspectLogs
+)
+
+type connSortMode int
+
+const (
+	sortByRate connSortMode = iota
+	sortByTotal
+	sortByDuration
+)
+
+const maxLogBufferLines = 1000
+
+type inspectState struct {
+	focus   paneFocus
+	subView inspectSubView
+
+	// Connections state
+	rawConns   []mihomo.Connection
+	connRates  map[string][2]int64 // [upRate, downRate]
+	connCursor int
+	connSort   connSortMode
+	wideTable  bool
+
+	filtering   bool
+	filterInput textInput
+
+	// Logs state
+	logLevel   string
+	logLines   []mihomo.LogEvent
+	logScroll  int
+	autoScroll bool
+	paused     bool
+	logCh      <-chan mihomo.LogEvent
+	logErrCh   <-chan error
+	logHandle  *streamHandle
+}
+
+type logStreamStartedMsg struct {
+	events <-chan mihomo.LogEvent
+	errs   <-chan error
+}
+
+type logLineMsg struct {
+	ev mihomo.LogEvent
+}
+
+type logStreamErrMsg struct {
+	err error
+}
+
+func (s *inspectState) updateConnections(curr []mihomo.Connection, prev map[string]mihomo.Connection, prevAt, now time.Time) {
+	s.rawConns = append([]mihomo.Connection(nil), curr...)
+	rates := make(map[string][2]int64, len(curr))
+	dt := now.Sub(prevAt).Seconds()
+	hasDelta := !prevAt.IsZero() && dt > 0.05
+	for _, c := range curr {
+		var up, down int64
+		if hasDelta {
+			if p, ok := prev[c.ID]; ok {
+				if du := c.Upload - p.Upload; du > 0 {
+					up = int64(float64(du) / dt)
+				}
+				if dd := c.Download - p.Download; dd > 0 {
+					down = int64(float64(dd) / dt)
+				}
+			}
+		}
+		rates[c.ID] = [2]int64{up, down}
+	}
+	s.connRates = rates
+}
+
+func (m Model) connRateForID(id string) (up, down int64) {
+	if r, ok := m.inspect.connRates[id]; ok {
+		return r[0], r[1]
+	}
+	return 0, 0
+}
+
+func (m Model) handleInspectFilterKey(msg tea.KeyMsg) (Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEsc:
+		m.inspect.filtering = false
+		m.inspect.filterInput.Blur()
+		m.inspect.filterInput.SetValue("")
+		m.inspect.connCursor = 0
+		return m, nil
+	case tea.KeyEnter:
+		m.inspect.filtering = false
+		m.inspect.filterInput.Blur()
+		return m, nil
+	}
+	if m.inspect.filterInput.HandleKey(msg) {
+		m.inspect.connCursor = 0
+	}
+	return m, nil
+}
+
+func (m Model) handleInspectKey(msg tea.KeyMsg) (Model, tea.Cmd) {
+	if m.inspect.focus == paneLeft {
+		switch msg.String() {
+		case "j", "down":
+			if m.inspect.subView != inspectLogs {
+				m.inspect.subView = inspectLogs
+			}
+		case "k", "up":
+			if m.inspect.subView != inspectConnections {
+				m.inspect.subView = inspectConnections
+				m.stopLogStream()
+			}
+		case "l", "right", "enter":
+			m.inspect.focus = paneRight
+			if m.inspect.subView == inspectLogs && m.snap.CoreOnline {
+				return m, m.startLogStreamCmd()
+			}
+			return m, m.collectFastCmd()
+		}
+		return m, nil
+	}
+
+	// paneRight
+	if msg.String() == "/" {
+		m.inspect.filtering = true
+		m.inspect.filterInput.Focus()
+		return m, nil
+	}
+	if msg.String() == "h" || msg.String() == "left" || msg.String() == "esc" {
+		m.inspect.focus = paneLeft
+		if m.inspect.subView == inspectLogs {
+			m.stopLogStream()
+		}
+		return m, nil
+	}
+
+	if m.inspect.subView == inspectLogs {
+		return m.handleInspectLogsKey(msg)
+	}
+	return m.handleInspectConnsKey(msg)
+}
+
+func (m Model) handleInspectConnsKey(msg tea.KeyMsg) (Model, tea.Cmd) {
+	conns := m.filteredSortedConnections()
+	switch msg.String() {
+	case "j", "down":
+		if m.inspect.connCursor < len(conns)-1 {
+			m.inspect.connCursor++
+		}
+	case "k", "up":
+		if m.inspect.connCursor > 0 {
+			m.inspect.connCursor--
+		}
+	case "g":
+		m.inspect.connCursor = 0
+	case "G":
+		if len(conns) > 0 {
+			m.inspect.connCursor = len(conns) - 1
+		}
+	case "ctrl+d":
+		if len(conns) > 0 {
+			m.inspect.connCursor = clamp(m.inspect.connCursor+8, 0, len(conns)-1)
+		}
+	case "ctrl+u":
+		if len(conns) > 0 {
+			m.inspect.connCursor = clamp(m.inspect.connCursor-8, 0, len(conns)-1)
+		}
+	case "l", "right", "enter":
+		if len(conns) > 0 {
+			c := conns[clamp(m.inspect.connCursor, 0, len(conns)-1)]
+			m.openConnDetailModal(c)
+		}
+	case "s":
+		m.inspect.connSort = (m.inspect.connSort + 1) % 3
+		m.inspect.connCursor = 0
+	case "w":
+		m.inspect.wideTable = !m.inspect.wideTable
+	case "x":
+		if len(conns) > 0 {
+			c := conns[clamp(m.inspect.connCursor, 0, len(conns)-1)]
+			return m, m.killConnCmd(c.ID)
+		}
+	case "X":
+		m.openConfirmModal(
+			"Close All Connections",
+			[]string{fmt.Sprintf("Close all %d active connections?", len(m.inspect.rawConns))},
+			confirmKillAllConns,
+			"",
+		)
+	}
+	return m, nil
+}
+
+func (m Model) handleInspectLogsKey(msg tea.KeyMsg) (Model, tea.Cmd) {
+	logs := m.filteredLogs()
+	switch msg.String() {
+	case "j", "down":
+		m.inspect.autoScroll = false
+		m.inspect.logScroll++
+	case "k", "up":
+		m.inspect.autoScroll = false
+		if m.inspect.logScroll > 0 {
+			m.inspect.logScroll--
+		}
+	case "g":
+		m.inspect.autoScroll = false
+		m.inspect.logScroll = 0
+	case "G":
+		m.inspect.autoScroll = true
+		m.inspect.logScroll = max(len(logs)-1, 0)
+	case "ctrl+d":
+		m.inspect.autoScroll = false
+		m.inspect.logScroll += 8
+	case "ctrl+u":
+		m.inspect.autoScroll = false
+		m.inspect.logScroll = max(m.inspect.logScroll-8, 0)
+	case " ":
+		m.inspect.paused = !m.inspect.paused
+		if !m.inspect.paused {
+			m.inspect.autoScroll = true
+		}
+	case "C":
+		m.inspect.logLines = nil
+		m.inspect.logScroll = 0
+	case "v":
+		levels := []string{"debug", "info", "warning", "error"}
+		next := "info"
+		for i, lv := range levels {
+			if lv == m.inspect.logLevel {
+				next = levels[(i+1)%len(levels)]
+				break
+			}
+		}
+		m.inspect.logLevel = next
+		m.setToast("Log level -> "+next, toastInfo)
+		if m.snap.CoreOnline {
+			return m, m.startLogStreamCmd()
+		}
+	}
+	return m, nil
+}
+
+func (m Model) killConnCmd(id string) tea.Cmd {
+	client := m.deps.Client
+	ctx := m.ctx
+	return func() tea.Msg {
+		if client == nil {
+			return actionResultMsg{toast: "mihomo client unavailable", kind: toastErr}
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		if err := client.DeleteConnection(callCtx, id); err != nil {
+			return actionResultMsg{toast: "Close connection failed: " + err.Error(), kind: toastErr}
+		}
+		return actionResultMsg{toast: "Closed connection " + truncateVisual(id, 10), kind: toastSuccess, refreshFast: true}
+	}
+}
+
+func (m Model) killAllConnsCmd() tea.Cmd {
+	client := m.deps.Client
+	ctx := m.ctx
+	return func() tea.Msg {
+		if client == nil {
+			return actionResultMsg{toast: "mihomo client unavailable", kind: toastErr}
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := client.DeleteAllConnections(callCtx); err != nil {
+			return actionResultMsg{toast: "Close all connections failed: " + err.Error(), kind: toastErr}
+		}
+		return actionResultMsg{toast: "Closed all active connections", kind: toastSuccess, refreshFast: true}
+	}
+}
+
+func (m Model) startLogStreamCmd() tea.Cmd {
+	client := m.deps.Client
+	parentCtx := m.ctx
+	level := m.inspect.logLevel
+	handle := m.inspect.logHandle
+	return func() tea.Msg {
+		if handle != nil && handle.cancel != nil {
+			handle.cancel()
+		}
+		if client == nil {
+			return logStreamErrMsg{err: fmt.Errorf("mihomo client unavailable")}
+		}
+		if handle == nil {
+			return logStreamErrMsg{err: fmt.Errorf("log stream handle unavailable")}
+		}
+		ctx, cancel := context.WithCancel(parentCtx)
+		handle.cancel = cancel
+		events, errs := client.Logs(ctx, level)
+		return logStreamStartedMsg{events: events, errs: errs}
+	}
+}
+
+func waitLogEventCmd(events <-chan mihomo.LogEvent, errs <-chan error) tea.Cmd {
+	return func() tea.Msg {
+		select {
+		case ev, ok := <-events:
+			if ok {
+				return logLineMsg{ev: ev}
+			}
+			select {
+			case err, okErr := <-errs:
+				if okErr && err != nil {
+					return logStreamErrMsg{err: err}
+				}
+			default:
+			}
+			return logStreamErrMsg{err: nil}
+		case err, ok := <-errs:
+			if ok && err != nil {
+				return logStreamErrMsg{err: err}
+			}
+			return logStreamErrMsg{err: nil}
+		}
+	}
+}
+
+func (m Model) handleLogStreamStarted(msg logStreamStartedMsg) (Model, tea.Cmd) {
+	m.inspect.logCh = msg.events
+	m.inspect.logErrCh = msg.errs
+	return m, waitLogEventCmd(msg.events, msg.errs)
+}
+
+func (m Model) handleLogLine(msg logLineMsg) (Model, tea.Cmd) {
+	if !m.inspect.paused {
+		m.inspect.logLines = append(m.inspect.logLines, msg.ev)
+		if len(m.inspect.logLines) > maxLogBufferLines {
+			m.inspect.logLines = m.inspect.logLines[len(m.inspect.logLines)-maxLogBufferLines:]
+		}
+	}
+	if m.activeTab == TabInspect && m.inspect.focus == paneRight && m.inspect.subView == inspectLogs && m.inspect.logCh != nil {
+		return m, waitLogEventCmd(m.inspect.logCh, m.inspect.logErrCh)
+	}
+	return m, nil
+}
+
+func (m Model) handleLogStreamErr(msg logStreamErrMsg) (Model, tea.Cmd) {
+	m.inspect.logCh = nil
+	m.inspect.logErrCh = nil
+	if msg.err != nil && m.activeTab == TabInspect && m.inspect.focus == paneRight && m.inspect.subView == inspectLogs {
+		m.setToast("Log stream disconnected: "+msg.err.Error(), toastWarn)
+	}
+	return m, nil
+}
+
+func (m *Model) stopLogStream() {
+	if m.inspect.logHandle != nil && m.inspect.logHandle.cancel != nil {
+		m.inspect.logHandle.cancel()
+		m.inspect.logHandle.cancel = nil
+	}
+	m.inspect.logCh = nil
+	m.inspect.logErrCh = nil
+}
+
+func (m Model) filteredSortedConnections() []mihomo.Connection {
+	q := strings.ToLower(strings.TrimSpace(m.inspect.filterInput.Value))
+	out := make([]mihomo.Connection, 0, len(m.inspect.rawConns))
+	for _, c := range m.inspect.rawConns {
+		if q != "" {
+			host := strings.ToLower(connHostPort(c))
+			chain := strings.ToLower(strings.Join(c.Chains, " "))
+			rule := strings.ToLower(c.Rule + " " + c.RulePayload)
+			if !strings.Contains(host, q) && !strings.Contains(chain, q) && !strings.Contains(rule, q) {
+				continue
+			}
+		}
+		out = append(out, c)
+	}
+
+	slices.SortStableFunc(out, func(a, b mihomo.Connection) int {
+		switch m.inspect.connSort {
+		case sortByTotal:
+			at := a.Upload + a.Download
+			bt := b.Upload + b.Download
+			if c := cmp.Compare(bt, at); c != 0 {
+				return c
+			}
+		case sortByDuration:
+			if c := cmp.Compare(a.Start, b.Start); c != 0 {
+				return c
+			}
+		default: // sortByRate
+			au, ad := m.connRateForID(a.ID)
+			bu, bd := m.connRateForID(b.ID)
+			if c := cmp.Compare(bu+bd, au+ad); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(b.Upload+b.Download, a.Upload+a.Download); c != 0 {
+				return c
+			}
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+func (m Model) filteredLogs() []mihomo.LogEvent {
+	q := strings.ToLower(strings.TrimSpace(m.inspect.filterInput.Value))
+	if q == "" {
+		return m.inspect.logLines
+	}
+	out := make([]mihomo.LogEvent, 0, len(m.inspect.logLines))
+	for _, ev := range m.inspect.logLines {
+		if strings.Contains(strings.ToLower(ev.Payload), q) || strings.Contains(strings.ToLower(ev.Type), q) {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func (m Model) renderInspect(width, height int) string {
+	if width <= 80 {
+		if m.inspect.focus == paneLeft {
+			return m.renderInspectLeftPane(width, height, true)
+		}
+		return m.renderInspectRightPane(width, height, true)
+	}
+	leftW := splitPaneLeftWidth(width)
+	rightW := width - leftW
+	left := m.renderInspectLeftPane(leftW, height, m.inspect.focus == paneLeft)
+	right := m.renderInspectRightPane(rightW, height, m.inspect.focus == paneRight)
+	return lipgloss.JoinHorizontal(lipgloss.Top, left, right)
+}
+
+func (m Model) renderInspectLeftPane(width, height int, focused bool) string {
+	title := m.icons.Inspect + " L1 Inspect"
+	cMark, lMark := "  ", "  "
+	if m.inspect.subView == inspectConnections {
+		cMark = "▸ "
+	} else {
+		lMark = "▸ "
+	}
+	logStatus := "IDLE"
+	if m.inspect.logCh != nil {
+		logStatus = "LIVE"
+	}
+	if m.inspect.paused {
+		logStatus = "PAUSED"
+	}
+	connLine := fmt.Sprintf("%s%s Connections (%d)", cMark, m.icons.Conns, len(m.inspect.rawConns))
+	logLine := fmt.Sprintf("%s%s Logs (%s)", lMark, m.icons.Logs, logStatus)
+	if m.inspect.subView == inspectConnections {
+		connLine = m.theme.Title.Render(connLine)
+	} else {
+		logLine = m.theme.Title.Render(logLine)
+	}
+	lines := []string{connLine, logLine}
+	lines = appendCardHints(lines, max(width-4, 16), height, "[j/k]Select [l/Enter]Open", m.theme)
+	return renderPane(title, lines, width, height, focused, m.theme)
+}
+
+func (m Model) renderInspectRightPane(width, height int, focused bool) string {
+	if m.inspect.subView == inspectLogs {
+		return m.renderInspectLogsPane(width, height, focused)
+	}
+	return m.renderInspectConnsPane(width, height, focused)
+}
+
+func (m Model) renderInspectConnsPane(width, height int, focused bool) string {
+	sortName := "Rate"
+	switch m.inspect.connSort {
+	case sortByTotal:
+		sortName = "Total"
+	case sortByDuration:
+		sortName = "Duration"
+	}
+	title := fmt.Sprintf("%s L2 Connections (%d) · Sort:%s", m.icons.Conns, len(m.inspect.rawConns), sortName)
+	if width <= 80 {
+		title += " [h]Back"
+	}
+
+	innerW := max(width-4, 24)
+	searchLine := fmt.Sprintf("%s Search: / %s", m.icons.Search, m.inspect.filterInput.View(max(innerW-20, 10), m.theme))
+	if m.inspect.filtering {
+		searchLine += "  [Esc clear]"
+	}
+	conns := m.filteredSortedConnections()
+
+	var lines []string
+	lines = append(lines, searchLine)
+	lines = append(lines, m.theme.Dim.Render(strings.Repeat("─", innerW)))
+
+	if !m.snap.CoreOnline && len(conns) == 0 {
+		lines = append(lines, "", m.theme.Dim.Render("  Core offline; no active connections."))
+		hint := "[h]Back [/]Filter [s]Sort [x]Close [X]CloseAll [w]Wide"
+		lines = appendCardHints(lines, innerW, height, hint, m.theme)
+		return renderPane(title, lines, width, height, focused, m.theme)
+	}
+
+	narrow := width <= 80
+	usableW := max(innerW-4, 30)
+	col1W := usableW / 3
+	col2W := usableW / 3
+	col3W := usableW - col1W - col2W
+	rateUpW := max((col3W-2)/2, 8)
+	rateDnW := max(col3W-rateUpW-2, 8)
+
+	if narrow {
+		hdrRight := m.theme.Magenta.Render("▲ Up") + " / " + m.theme.Cyan.Render("▼ Down")
+		hdrLeftW := max(innerW-lipgloss.Width(hdrRight)-2, 12)
+		hdr := padRightVisual(m.theme.Bold.Render("Endpoint / Node"), hdrLeftW) + "  " + hdrRight
+		lines = append(lines, hdr)
+	} else {
+		hdr := padRightVisual(m.theme.Bold.Render("Endpoint"), col1W) + "  " +
+			padRightVisual(m.theme.Bold.Render("Node"), col2W) + "  " +
+			padRightVisual(m.theme.Magenta.Render(truncateVisual("▲ Up Rate", rateUpW)), rateUpW) + "  " +
+			m.theme.Cyan.Render(truncateVisual("▼ Down Rate", rateDnW))
+		lines = append(lines, hdr)
+	}
+
+	listH := max(height-11, 2)
+	maxItems := listH
+	if narrow {
+		maxItems = max(listH/2, 1)
+	}
+	if len(conns) == 0 {
+		lines = append(lines, m.theme.Dim.Render("  (No matching connections)"))
+	} else {
+		m.inspect.connCursor = clamp(m.inspect.connCursor, 0, len(conns)-1)
+		start, end := scrollWindow(m.inspect.connCursor, len(conns), maxItems)
+		for i := start; i < end; i++ {
+			c := conns[i]
+			mark := "  "
+			if i == m.inspect.connCursor && focused {
+				mark = "▸ "
+			}
+			up, down := m.connRateForID(c.ID)
+			chain := "-"
+			if len(c.Chains) > 0 {
+				chain = c.Chains[0]
+			}
+			idxPrefix := fmt.Sprintf("%s%2d. ", mark, i+1)
+			if narrow {
+				l1, l2 := renderNarrowConnLines(idxPrefix, connHostPort(c), chain, up, down, innerW, m.theme)
+				if i == m.inspect.connCursor && focused {
+					l1 = m.theme.Bold.Render(l1)
+				}
+				lines = append(lines, l1, l2)
+			} else {
+				destCol := padRightVisual(truncateVisual(idxPrefix+connHostPort(c), col1W), col1W)
+				nodeCol := padRightVisual(m.theme.Dim.Render(truncateVisual("["+chain+"]", col2W)), col2W)
+				upVal := padRightVisual(m.theme.Magenta.Render("▲ "+truncateVisual(obs.FormatRate(up), max(rateUpW-2, 4))), rateUpW)
+				dnVal := padRightVisual(m.theme.Cyan.Render("▼ "+truncateVisual(obs.FormatRate(down), max(rateDnW-2, 4))), rateDnW)
+				row := destCol + "  " + nodeCol + "  " + upVal + "  " + dnVal
+				if i == m.inspect.connCursor && focused {
+					row = m.theme.Bold.Render(row)
+				}
+				lines = append(lines, row)
+			}
+		}
+		for len(lines) < listH+3 {
+			lines = append(lines, "")
+		}
+		sel := conns[m.inspect.connCursor]
+		lines = append(lines, m.theme.Dim.Render(strings.Repeat("─", innerW)))
+		lines = append(lines, fmt.Sprintf("ID: %s · %s · %s:%s -> %s:%s",
+			sel.ID, sel.Metadata.Network, sel.Metadata.SourceIP, sel.Metadata.SourcePort,
+			sel.Metadata.DestinationIP, sel.Metadata.DestinationPort))
+		lines = append(lines, fmt.Sprintf("Rule: %s (%s) · Press [l] for full chain & details",
+			emptyOrDash(sel.Rule), emptyOrDash(sel.RulePayload)))
+	}
+
+	hint := "[h]Back [/]Filter [s]Sort [x]Close [X]CloseAll [w]Wide"
+	if m.inspect.filtering {
+		hint = "[Type]Filter [Enter]Apply [Esc]Clear"
+	}
+	lines = appendCardHints(lines, innerW, height, hint, m.theme)
+	return renderPane(title, lines, width, height, focused, m.theme)
+}
+
+func (m Model) renderInspectLogsPane(width, height int, focused bool) string {
+	stateStr := "LIVE"
+	if m.inspect.paused {
+		stateStr = "PAUSED"
+	} else if !m.snap.CoreOnline {
+		stateStr = "OFFLINE"
+	}
+	title := fmt.Sprintf("%s L2 Logs (%s) · Level:<%s>", m.icons.Logs, stateStr, m.inspect.logLevel)
+	if width <= 80 {
+		title += " [h]Back"
+	}
+
+	innerW := max(width-4, 24)
+	filterLine := fmt.Sprintf("%s Search: / %s", m.icons.Search, m.inspect.filterInput.View(max(innerW-16, 10), m.theme))
+	logs := m.filteredLogs()
+
+	lines := []string{filterLine, m.theme.Dim.Render(strings.Repeat("─", innerW))}
+	listH := max(height-9, 2)
+	if len(logs) == 0 {
+		lines = append(lines, m.theme.Dim.Render("  (Waiting for logs; press [l] from left pane to start stream)"))
+	} else {
+		maxScroll := max(len(logs)-listH, 0)
+		start := clamp(m.inspect.logScroll, 0, maxScroll)
+		if m.inspect.autoScroll {
+			start = maxScroll
+		}
+		end := min(start+listH, len(logs))
+		for i := start; i < end; i++ {
+			ev := logs[i]
+			tag := fmt.Sprintf("[%-4s]", strings.ToUpper(truncateVisual(ev.Type, 4)))
+			switch strings.ToLower(ev.Type) {
+			case "error", "err":
+				tag = m.theme.Red.Render(tag)
+			case "warning", "warn":
+				tag = m.theme.Yellow.Render(tag)
+			default:
+				tag = m.theme.Cyan.Render(tag)
+			}
+			lines = append(lines, fmt.Sprintf("%s %s", tag, ev.Payload))
+		}
+	}
+
+	for len(lines) < height-5 {
+		lines = append(lines, "")
+	}
+	if len(lines) > max(height-5, 2) {
+		lines = lines[:max(height-5, 2)]
+	}
+	scrollTag := "OFF"
+	if m.inspect.autoScroll {
+		scrollTag = "ON"
+	}
+	lines[len(lines)-2] = m.theme.Dim.Render(strings.Repeat("─", innerW))
+	lines[len(lines)-1] = m.theme.Dim.Render(fmt.Sprintf("Buffer: %d/%d lines · Auto-scroll %s", len(m.inspect.logLines), maxLogBufferLines, scrollTag))
+	hint := "[h]Back [j/k]Scroll [v]Level [/]Filter [Space]Pause [C]Clear"
+	if m.inspect.filtering {
+		hint = "[Type]Filter [Enter]Apply [Esc]Clear"
+	}
+	lines = append(lines, m.theme.Dim.Render(truncateVisual(hint, innerW)))
+	return renderPane(title, lines, width, height, focused, m.theme)
+}
+
+func connHostPort(c mihomo.Connection) string {
+	host := c.Metadata.Host
+	if host == "" {
+		host = c.Metadata.DestinationIP
+	}
+	if host == "" {
+		return "-"
+	}
+	if c.Metadata.DestinationPort != "" {
+		return host + ":" + c.Metadata.DestinationPort
+	}
+	return host
+}

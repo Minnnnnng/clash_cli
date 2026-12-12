@@ -88,6 +88,7 @@ clashctl service enable
 | `clashctl kill [<id> \| --domain <d> \| --all]` | 断开指定连接、域名连接或全部连接 |
 | `clashctl traffic [--watch]` | 查看当前或实时上下行速率与总流量 |
 | `clashctl providers list\|update [--type all\|proxy\|rule]` | 查看或刷新 `proxy-providers` 与 `rule-providers` |
+| `clashctl dashboard\|dash\|ui [--tab ...] [--ascii-icons]` | 启动 5-Tab Vim 交互式 TUI 控制中心（`1-5` 切 Tab，`h/j/k/l` 级联导航，Nerd 图标支持 `--ascii-icons` 降级） |
 | `clashctl migrate --from clash-verge [--source dir]` | 从 Clash Verge Rev 只读迁移配置与 Geo 数据 |
 
 ---

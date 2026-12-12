@@ -18,6 +18,12 @@ type Config struct {
 	Subscription SubscriptionConfig `yaml:"subscription"`
 	Test         TestConfig         `yaml:"test"`
 	Service      ServiceConfig      `yaml:"service"`
+	UI           UIConfig           `yaml:"ui,omitempty"`
+}
+
+// UIConfig configures interactive TUI appearance preferences.
+type UIConfig struct {
+	Theme string `yaml:"theme,omitempty"`
 }
 
 // CoreConfig configures the mihomo core binary and runtime files.
@@ -112,6 +118,9 @@ func DefaultConfigWithPaths(p Paths) *Config {
 			Label:     "local.clashctl",
 			AutoStart: true,
 		},
+		UI: UIConfig{
+			Theme: "tokyo-night",
+		},
 	}
 }
 
@@ -181,6 +190,14 @@ func (c *Config) NormalizeAndValidate() error {
 	}
 	if c.Service.Label == "" {
 		c.Service.Label = "local.clashctl"
+	}
+	switch c.UI.Theme {
+	case "", "tokyo-night", "catppuccin", "one-dark":
+		if c.UI.Theme == "" {
+			c.UI.Theme = "tokyo-night"
+		}
+	default:
+		return fmt.Errorf("ui.theme %q unsupported (expected tokyo-night|catppuccin|one-dark)", c.UI.Theme)
 	}
 	return nil
 }
