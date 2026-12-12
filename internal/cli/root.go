@@ -71,13 +71,31 @@ func NewRootCmd(out, errOut io.Writer, customApp *App) *cobra.Command {
 	root.PersistentFlags().BoolVar(&app.NoColor, "no-color", false, "disable ANSI color output")
 	root.PersistentFlags().BoolVar(&app.JSON, "json", false, "output structured JSON where supported")
 
-	root.AddCommand(
-		newInitCmd(app),
+	root.AddGroup(
+		&cobra.Group{ID: "core", Title: "Core & Service:"},
+		&cobra.Group{ID: "proxy", Title: "Proxy & Nodes:"},
+		&cobra.Group{ID: "profiles", Title: "Profiles & Config:"},
+		&cobra.Group{ID: "inspect", Title: "Observability & Diagnostics:"},
+		&cobra.Group{ID: "setup", Title: "Setup & UI:"},
+	)
+
+	addGrouped := func(groupID string, cmds ...*cobra.Command) {
+		for _, c := range cmds {
+			if !c.Hidden {
+				c.GroupID = groupID
+			}
+			root.AddCommand(c)
+		}
+	}
+
+	addGrouped("core",
 		newStartCmd(app),
 		newStopCmd(app),
 		newRestartCmd(app),
 		newBootCmd(app),
 		newServiceCmd(app),
+	)
+	addGrouped("proxy",
 		newOnCmd(app),
 		newOffCmd(app),
 		newStatusCmd(app),
@@ -86,14 +104,22 @@ func NewRootCmd(out, errOut io.Writer, customApp *App) *cobra.Command {
 		newTestCmd(app),
 		newModeCmd(app),
 		newTunCmd(app),
+	)
+	addGrouped("profiles",
 		newProfileCmd(app),
+		newConfigCmd(app),
+		newProvidersCmd(app),
+	)
+	addGrouped("inspect",
+		newDoctorCmd(app),
 		newLogCmd(app),
 		newConnectionsCmd(app),
 		newKillCmd(app),
 		newTrafficCmd(app),
-		newProvidersCmd(app),
+	)
+	addGrouped("setup",
+		newInitCmd(app),
 		newMigrateCmd(app),
-		newDoctorCmd(app),
 		newDashboardCmd(app),
 	)
 
