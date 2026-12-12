@@ -158,6 +158,8 @@ func (f *fakeMihomoClient) UpdateRuleProvider(_ context.Context, name string) er
 	return nil
 }
 
+func (f *fakeMihomoClient) UpdateGeoData(context.Context) error { return nil }
+
 func TestFormatBytesAndRate(t *testing.T) {
 	tests := []struct {
 		n    int64

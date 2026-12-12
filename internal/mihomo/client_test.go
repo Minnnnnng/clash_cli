@@ -289,6 +289,8 @@ func TestUnixClientConnectionsAndProviders(t *testing.T) {
 			_, _ = io.WriteString(w, `{"providers":{"reject":{"name":"reject","type":"Rule","vehicleType":"HTTP","behavior":"domain","format":"yaml","updatedAt":"2026-01-01T00:00:00Z","ruleCount":42}}}`)
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/providers/"):
 			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/configs/geo":
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(w, r)
 		}
@@ -337,6 +339,9 @@ func TestUnixClientConnectionsAndProviders(t *testing.T) {
 	if err := c.UpdateRuleProvider(ctx, "rule/set"); err != nil {
 		t.Fatalf("UpdateRuleProvider: %v", err)
 	}
+	if err := c.UpdateGeoData(ctx); err != nil {
+		t.Fatalf("UpdateGeoData: %v", err)
+	}
 
 	want := []string{
 		"GET /connections",
@@ -346,6 +351,7 @@ func TestUnixClientConnectionsAndProviders(t *testing.T) {
 		"GET /providers/rules",
 		"PUT /providers/proxies/my%20sub",
 		"PUT /providers/rules/rule%2Fset",
+		"POST /configs/geo",
 	}
 	if len(paths) != len(want) {
 		t.Fatalf("got paths %v, want %v", paths, want)
