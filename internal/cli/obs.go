@@ -82,6 +82,9 @@ func newConnectionsCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if app.JSON {
+				return app.writeJSON(resp)
+			}
 			obs.RenderConnections(app.Out, resp, sortBy, wide, time.Now(), app.Style)
 			return nil
 		},
@@ -153,6 +156,9 @@ func newProvidersCmd(app *App) *cobra.Command {
 			rows, err := obs.ListProviders(cmd.Context(), app.Client, listType)
 			if err != nil {
 				return err
+			}
+			if app.JSON {
+				return app.writeJSON(rows)
 			}
 			obs.RenderProviders(app.Out, rows, app.Style)
 			return nil

@@ -38,6 +38,42 @@ func newNodesCmd(app *App) *cobra.Command {
 			}
 
 			lowerFilter := strings.ToLower(strings.TrimSpace(filter))
+			if app.JSON {
+				type nodeJSON struct {
+					ID       int    `json:"id"`
+					Name     string `json:"name"`
+					Display  string `json:"display"`
+					Rate     string `json:"rate,omitempty"`
+					Selected bool   `json:"selected"`
+					DelayMs  *int   `json:"delay_ms,omitempty"`
+				}
+				items := make([]nodeJSON, 0, len(grp.All))
+				for idx, name := range grp.All {
+					if lowerFilter != "" && !strings.Contains(strings.ToLower(name), lowerFilter) {
+						continue
+					}
+					disp, rate := ui.SplitRate(name)
+					var delayPtr *int
+					if info, exists := pdata.Proxies[name]; exists && len(info.History) > 0 {
+						d := info.History[len(info.History)-1].Delay
+						delayPtr = &d
+					}
+					items = append(items, nodeJSON{
+						ID:       idx + 1,
+						Name:     name,
+						Display:  disp,
+						Rate:     rate,
+						Selected: grp.Now == name,
+						DelayMs:  delayPtr,
+					})
+				}
+				return app.writeJSON(map[string]any{
+					"group": group,
+					"now":   grp.Now,
+					"nodes": items,
+				})
+			}
+
 			for idx, name := range grp.All {
 				if lowerFilter != "" && !strings.Contains(strings.ToLower(name), lowerFilter) {
 					continue

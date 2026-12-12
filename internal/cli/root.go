@@ -13,6 +13,7 @@ import (
 	"clashctl/internal/service"
 	"clashctl/internal/sysproxy"
 	"clashctl/internal/ui"
+	"encoding/json"
 	"github.com/spf13/cobra"
 )
 
@@ -25,6 +26,7 @@ type App struct {
 	ErrOut     io.Writer
 	ConfigPath string
 	NoColor    bool
+	JSON       bool
 
 	Paths    config.Paths
 	Config   *config.Config
@@ -67,6 +69,7 @@ func NewRootCmd(out, errOut io.Writer, customApp *App) *cobra.Command {
 
 	root.PersistentFlags().StringVar(&app.ConfigPath, "config", "", "path to clashctl config.yaml (default ~/.config/clashctl/config.yaml)")
 	root.PersistentFlags().BoolVar(&app.NoColor, "no-color", false, "disable ANSI color output")
+	root.PersistentFlags().BoolVar(&app.JSON, "json", false, "output structured JSON where supported")
 
 	root.AddCommand(
 		newInitCmd(app),
@@ -95,6 +98,12 @@ func NewRootCmd(out, errOut io.Writer, customApp *App) *cobra.Command {
 	)
 
 	return root
+}
+
+func (a *App) writeJSON(v any) error {
+	enc := json.NewEncoder(a.Out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
 }
 
 func (a *App) init(cmd *cobra.Command) error {

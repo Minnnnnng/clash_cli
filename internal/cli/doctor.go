@@ -16,16 +16,54 @@ func newDoctorCmd(app *App) *cobra.Command {
 			results := app.Doctor.RunAll(cmd.Context())
 			fails := 0
 			warns := 0
+			oks := 0
+			for _, res := range results {
+				switch res.Status {
+				case doctor.OK:
+					oks++
+				case doctor.Warn:
+					warns++
+				case doctor.Fail:
+					fails++
+				}
+			}
+			if app.JSON {
+				type jsonResult struct {
+					Name    string `json:"name"`
+					Status  string `json:"status"`
+					Detail  string `json:"detail"`
+					FixHint string `json:"fix_hint,omitempty"`
+				}
+				items := make([]jsonResult, len(results))
+				for i, r := range results {
+					items[i] = jsonResult{
+						Name:    r.Name,
+						Status:  r.Status.String(),
+						Detail:  r.Detail,
+						FixHint: r.FixHint,
+					}
+				}
+				if err := app.writeJSON(map[string]any{
+					"results": items,
+					"ok":      oks,
+					"warn":    warns,
+					"fail":    fails,
+				}); err != nil {
+					return err
+				}
+				if fails > 0 {
+					return fmt.Errorf("doctor found %d failure(s) and %d warning(s)", fails, warns)
+				}
+				return nil
+			}
 			for _, res := range results {
 				var badge string
 				switch res.Status {
 				case doctor.OK:
 					badge = app.Style.Green("[OK]  ")
 				case doctor.Warn:
-					warns++
 					badge = app.Style.Yellow("[WARN]")
 				case doctor.Fail:
-					fails++
 					badge = app.Style.Red("[FAIL]")
 				}
 				fmt.Fprintf(app.Out, "%s %-18s %s\n", badge, res.Name+":", res.Detail)

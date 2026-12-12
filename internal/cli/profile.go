@@ -89,6 +89,9 @@ func newProfileCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if app.JSON {
+				return app.writeJSON(items)
+			}
 			if len(items) == 0 {
 				fmt.Fprintln(app.Out, app.Style.Dim("No profiles configured."))
 				return nil
