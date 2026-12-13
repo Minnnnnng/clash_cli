@@ -15,105 +15,10 @@ import (
 	"sync"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-
 	"clashctl/internal/core"
 	"clashctl/internal/doctor"
 	"clashctl/internal/mihomo"
 )
-
-func (m Model) collectFastCmd() tea.Cmd {
-	ctx := m.ctx
-	deps := m.deps
-	sampler := m.sampler
-	defaultPort := m.opts.MixedPort
-
-	return func() tea.Msg {
-		now := time.Now()
-		callCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
-		defer cancel()
-
-		msg := fastMetricsMsg{
-			now:       now,
-			mixedPort: defaultPort,
-		}
-
-		if deps.Client != nil {
-			if ver, err := deps.Client.Version(callCtx); err == nil && ver != nil {
-				msg.coreOnline = true
-				msg.mihomoVersion = ver.Version
-			}
-			if msg.coreOnline {
-				if cfg, err := deps.Client.Configs(callCtx); err == nil && cfg != nil {
-					msg.mode = cfg.Mode
-					msg.tunEnabled = cfg.Tun.Enable
-					if cfg.MixedPort > 0 {
-						msg.mixedPort = cfg.MixedPort
-					}
-				}
-				if conns, err := deps.Client.Connections(callCtx); err == nil {
-					msg.conns = conns
-				}
-				if ev, ok := sampler.Latest(2500 * time.Millisecond); ok {
-					msg.upRate = ev.Up
-					msg.downRate = ev.Down
-					msg.hasRate = true
-				}
-			}
-		}
-
-		if deps.SysProxy != nil {
-			if statuses, err := deps.SysProxy.Status(callCtx); err == nil {
-				msg.sysProxyKnown = true
-				for _, s := range statuses {
-					if s.HTTP.Enabled || s.HTTPS.Enabled || s.SOCKS.Enabled {
-						msg.sysProxyOn = true
-						break
-					}
-				}
-			}
-		}
-
-		msg.mihomoProc, msg.clashctlProc = deps.ProcStatsFn(callCtx)
-		return msg
-	}
-}
-
-func (m Model) runProbesCmd() tea.Cmd {
-	ctx := m.ctx
-	probeFn := m.deps.ProbeFn
-	port := m.snap.MixedPort
-	if port <= 0 {
-		port = m.opts.MixedPort
-	}
-	targets := m.targets
-	timeout := m.opts.ProbeTimeout
-
-	return func() tea.Msg {
-		results := probeFn(ctx, port, targets, timeout)
-		return probeResultsMsg{
-			at:      time.Now(),
-			results: results,
-		}
-	}
-}
-
-func (m Model) runDoctorCmd() tea.Cmd {
-	ctx := m.ctx
-	doc := m.deps.Doctor
-
-	return func() tea.Msg {
-		if doc == nil {
-			return doctorSummaryMsg{}
-		}
-		callCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		defer cancel()
-		results := doc.RunAll(callCtx)
-		return doctorSummaryMsg{
-			summary: SummarizeDoctor(results),
-		}
-	}
-}
 
 // SummarizeDoctor aggregates 12-point doctor results into counts and the highest-severity issue.
 func SummarizeDoctor(results []doctor.CheckResult) DoctorSummary {
