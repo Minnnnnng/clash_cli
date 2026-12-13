@@ -1760,3 +1760,22 @@ func TestNarrowModeLayoutOptimizations(t *testing.T) {
 		t.Fatalf("expected 2-line connection row in narrow inspect connections, got:\n%s", insp)
 	}
 }
+
+func TestSettingsUpdatesShowsClashctlVersion(t *testing.T) {
+	m, _, _, _, _, _ := newTestModel(t)
+	m.snap.ClashctlVersion = "v1.0.0"
+	m.opts.ClashctlCommit = "abc1234"
+	m.opts.ClashctlBuildDate = "2026-12-13T00:00:00Z"
+
+	m, cmd := m.switchTab(TabSettings)
+	if cmd != nil {
+		m = applyCmdResult(m, cmd())
+	}
+	m.settings.catIdx = int(catUpdates)
+	view := m.View()
+	for _, want := range []string{"clashctl", "v1.0.0", "abc1234", "built 2026-12-13T00:00:00Z"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("expected Settings -> Updates view to contain %q, got:\n%s", want, view)
+		}
+	}
+}

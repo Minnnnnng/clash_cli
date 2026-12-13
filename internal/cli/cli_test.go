@@ -17,6 +17,7 @@ import (
 	"clashctl/internal/mihomo"
 	"clashctl/internal/service"
 	"clashctl/internal/sysproxy"
+	"clashctl/internal/version"
 )
 
 type mockMihomoState struct {
@@ -355,8 +356,9 @@ items:
 	if err := runCLI(t, app, &out, &errOut, "--version"); err != nil {
 		t.Fatalf("--version failed: %v", err)
 	}
-	if !strings.Contains(out.String(), Version) {
-		t.Fatalf("expected version %q, got %q", Version, out.String())
+	wantVer := version.Current().Short()
+	if !strings.Contains(out.String(), wantVer) {
+		t.Fatalf("expected version %q, got %q", wantVer, out.String())
 	}
 
 	// Corrupt config.yaml must NOT block init --force or completion zsh.

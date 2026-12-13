@@ -13,12 +13,10 @@ import (
 	"clashctl/internal/service"
 	"clashctl/internal/sysproxy"
 	"clashctl/internal/ui"
+	"clashctl/internal/version"
 	"encoding/json"
 	"github.com/spf13/cobra"
 )
-
-// Version is the clashctl CLI version, overridable via -ldflags "-X clashctl/internal/cli.Version=...".
-var Version = "dev"
 
 // App holds resolved runtime configuration and subsystem clients for CLI commands.
 type App struct {
@@ -57,7 +55,7 @@ func NewRootCmd(out, errOut io.Writer, customApp *App) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "clashctl",
 		Short:         "Standalone macOS CLI controller for mihomo (Clash Verge independent)",
-		Version:       Version,
+		Version:       version.Current().Short(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
@@ -121,6 +119,7 @@ func NewRootCmd(out, errOut io.Writer, customApp *App) *cobra.Command {
 		newInitCmd(app),
 		newMigrateCmd(app),
 		newDashboardCmd(app),
+		newVersionCmd(app),
 	)
 
 	return root
@@ -209,7 +208,7 @@ func (a *App) init(cmd *cobra.Command) error {
 func isConfigExemptCmd(cmd *cobra.Command) bool {
 	for cur := cmd; cur != nil; cur = cur.Parent() {
 		switch cur.Name() {
-		case "init", "help", "completion", "__complete", "__completeNoDesc":
+		case "init", "version", "help", "completion", "__complete", "__completeNoDesc":
 			return true
 		}
 	}

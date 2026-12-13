@@ -1617,8 +1617,22 @@ func (m Model) renderSettingsRightPane(width, height int, focused bool) string {
 			rowLine(4, "Subscriptions", subVal, subNote),
 		)
 
+		clashctlVer := strings.TrimSpace(m.snap.ClashctlVersion)
+		if clashctlVer == "" {
+			clashctlVer = "dev"
+		}
+		var clashctlParts []string
+		clashctlParts = append(clashctlParts, clashctlVer)
+		if commit := strings.TrimSpace(m.opts.ClashctlCommit); commit != "" && commit != "unknown" && !strings.Contains(clashctlVer, commit) {
+			clashctlParts = append(clashctlParts, commit)
+		}
+		if built := strings.TrimSpace(m.opts.ClashctlBuildDate); built != "" && built != "unknown" {
+			clashctlParts = append(clashctlParts, "built "+built)
+		}
+
 		extraInfo = append(extraInfo,
 			m.theme.Dim.Render(strings.Repeat("─", innerW)),
+			fmt.Sprintf("  clashctl         : %s", strings.Join(clashctlParts, " · ")),
 			fmt.Sprintf("  Installed mihomo : %s", curVer),
 		)
 		if m.settings.mihomoLatest != "" && m.settings.mihomoCheckErr == "" {

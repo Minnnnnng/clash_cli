@@ -12,6 +12,7 @@ import (
 	"clashctl/internal/config"
 	"clashctl/internal/core"
 	"clashctl/internal/tui"
+	"clashctl/internal/version"
 )
 
 func newDashboardCmd(app *App) *cobra.Command {
@@ -32,9 +33,12 @@ func newDashboardCmd(app *App) *cobra.Command {
 				return err
 			}
 			noColor := app.NoColor || os.Getenv("NO_COLOR") != ""
+			verInfo := version.Current()
 			opts := tui.Options{
-				ClashctlVersion: Version,
-				MixedPort:       app.Config.Core.MixedPort,
+				ClashctlVersion:   verInfo.Version,
+				ClashctlCommit:    verInfo.Commit,
+				ClashctlBuildDate: verInfo.BuildDate,
+				MixedPort:         app.Config.Core.MixedPort,
 				RefreshInterval: interval,
 				ProbeInterval:   probeInterval,
 				InitialTab:      tab,

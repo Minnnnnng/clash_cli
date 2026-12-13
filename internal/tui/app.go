@@ -80,8 +80,10 @@ type streamHandle struct {
 
 // Options configures TUI refresh cadence, display preferences, and initial tab.
 type Options struct {
-	ClashctlVersion string
-	MixedPort       int
+	ClashctlVersion   string
+	ClashctlCommit    string
+	ClashctlBuildDate string
+	MixedPort         int
 	RefreshInterval time.Duration
 	ProbeInterval   time.Duration
 	ProbeTimeout    time.Duration
