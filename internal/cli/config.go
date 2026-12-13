@@ -107,6 +107,30 @@ var configFields = []configField{
 		},
 	},
 	{
+		key: "proxy.guard",
+		get: func(c *config.Config) any { return c.Proxy.Guard },
+		set: func(c *config.Config, v string) error {
+			b, err := strconv.ParseBool(strings.TrimSpace(v))
+			if err != nil {
+				return fmt.Errorf("proxy.guard must be true or false: %w", err)
+			}
+			c.Proxy.Guard = b
+			return nil
+		},
+	},
+	{
+		key: "proxy.guard_interval_sec",
+		get: func(c *config.Config) any { return c.Proxy.GuardIntervalSec },
+		set: func(c *config.Config, v string) error {
+			n, err := parseIntRange(v, 5, 3600, "proxy.guard_interval_sec")
+			if err != nil {
+				return err
+			}
+			c.Proxy.GuardIntervalSec = n
+			return nil
+		},
+	},
+	{
 		key: "subscription.user_agent",
 		get: func(c *config.Config) any { return c.Subscription.UserAgent },
 		set: func(c *config.Config, v string) error { c.Subscription.UserAgent = strings.TrimSpace(v); return nil },
@@ -132,6 +156,57 @@ var configFields = []configField{
 				return err
 			}
 			c.Subscription.TimeoutSec = n
+			return nil
+		},
+	},
+	{
+		key: "subscription.auto_update",
+		get: func(c *config.Config) any { return c.Subscription.AutoUpdate },
+		set: func(c *config.Config, v string) error {
+			b, err := strconv.ParseBool(strings.TrimSpace(v))
+			if err != nil {
+				return fmt.Errorf("subscription.auto_update must be true or false: %w", err)
+			}
+			c.Subscription.AutoUpdate = b
+			return nil
+		},
+	},
+	{
+		key: "subscription.update_interval_min",
+		get: func(c *config.Config) any { return c.Subscription.UpdateIntervalMin },
+		set: func(c *config.Config, v string) error {
+			n, err := strconv.Atoi(strings.TrimSpace(v))
+			if err != nil {
+				return fmt.Errorf("subscription.update_interval_min must be an integer: %w", err)
+			}
+			if n != 0 && (n < 15 || n > 43200) {
+				return fmt.Errorf("subscription.update_interval_min %d out of range (0 or 15..43200)", n)
+			}
+			c.Subscription.UpdateIntervalMin = n
+			return nil
+		},
+	},
+	{
+		key: "subscription.geo_auto_update",
+		get: func(c *config.Config) any { return c.Subscription.GeoAutoUpdate },
+		set: func(c *config.Config, v string) error {
+			b, err := strconv.ParseBool(strings.TrimSpace(v))
+			if err != nil {
+				return fmt.Errorf("subscription.geo_auto_update must be true or false: %w", err)
+			}
+			c.Subscription.GeoAutoUpdate = b
+			return nil
+		},
+	},
+	{
+		key: "subscription.geo_update_interval_hours",
+		get: func(c *config.Config) any { return c.Subscription.GeoUpdateIntervalHours },
+		set: func(c *config.Config, v string) error {
+			n, err := parseIntRange(v, 1, 720, "subscription.geo_update_interval_hours")
+			if err != nil {
+				return err
+			}
+			c.Subscription.GeoUpdateIntervalHours = n
 			return nil
 		},
 	},

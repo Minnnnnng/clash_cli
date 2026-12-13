@@ -43,17 +43,23 @@ type APIConfig struct {
 
 // ProxyConfig configures macOS system proxy behavior.
 type ProxyConfig struct {
-	Enabled  bool     `yaml:"enabled"`
-	Socks    bool     `yaml:"socks"`
-	Services []string `yaml:"services"`
-	Bypass   []string `yaml:"bypass"`
+	Enabled          bool     `yaml:"enabled"`
+	Socks            bool     `yaml:"socks"`
+	Services         []string `yaml:"services"`
+	Bypass           []string `yaml:"bypass"`
+	Guard            bool     `yaml:"guard"`
+	GuardIntervalSec int      `yaml:"guard_interval_sec"`
 }
 
-// SubscriptionConfig configures remote subscription downloads.
+// SubscriptionConfig configures remote subscription downloads and periodic updates.
 type SubscriptionConfig struct {
-	UserAgent  string `yaml:"user_agent"`
-	ProxyMode  string `yaml:"proxy_mode"`
-	TimeoutSec int    `yaml:"timeout_sec"`
+	UserAgent              string `yaml:"user_agent"`
+	ProxyMode              string `yaml:"proxy_mode"`
+	TimeoutSec             int    `yaml:"timeout_sec"`
+	AutoUpdate             bool   `yaml:"auto_update"`
+	UpdateIntervalMin      int    `yaml:"update_interval_min"`
+	GeoAutoUpdate          bool   `yaml:"geo_auto_update"`
+	GeoUpdateIntervalHours int    `yaml:"geo_update_interval_hours"`
 }
 
 // TestConfig configures concurrent latency testing.
@@ -103,11 +109,17 @@ func DefaultConfigWithPaths(p Paths) *Config {
 				"192.168.0.0/16",
 				"10.0.0.0/8",
 			},
+			Guard:            true,
+			GuardIntervalSec: 30,
 		},
 		Subscription: SubscriptionConfig{
-			UserAgent:  "clash-verge/v2.4.2",
-			ProxyMode:  "auto",
-			TimeoutSec: 60,
+			UserAgent:              "clash-verge/v2.4.2",
+			ProxyMode:              "auto",
+			TimeoutSec:             60,
+			AutoUpdate:             true,
+			UpdateIntervalMin:      1440,
+			GeoAutoUpdate:          false,
+			GeoUpdateIntervalHours: 168,
 		},
 		Test: TestConfig{
 			URL:         "http://www.gstatic.com/generate_204",
@@ -187,6 +199,23 @@ func (c *Config) NormalizeAndValidate() error {
 	}
 	if c.Core.LogLevel == "" {
 		c.Core.LogLevel = "info"
+	}
+	if c.Proxy.GuardIntervalSec == 0 {
+		c.Proxy.GuardIntervalSec = 30
+	}
+	if c.Proxy.GuardIntervalSec < 5 || c.Proxy.GuardIntervalSec > 3600 {
+		return fmt.Errorf("proxy.guard_interval_sec %d out of range (5..3600)", c.Proxy.GuardIntervalSec)
+	}
+	if c.Subscription.UpdateIntervalMin < 0 ||
+		(c.Subscription.UpdateIntervalMin > 0 && c.Subscription.UpdateIntervalMin < 15) ||
+		c.Subscription.UpdateIntervalMin > 43200 {
+		return fmt.Errorf("subscription.update_interval_min %d out of range (0 or 15..43200)", c.Subscription.UpdateIntervalMin)
+	}
+	if c.Subscription.GeoUpdateIntervalHours == 0 {
+		c.Subscription.GeoUpdateIntervalHours = 168
+	}
+	if c.Subscription.GeoUpdateIntervalHours < 1 || c.Subscription.GeoUpdateIntervalHours > 720 {
+		return fmt.Errorf("subscription.geo_update_interval_hours %d out of range (1..720)", c.Subscription.GeoUpdateIntervalHours)
 	}
 	if c.Service.Label == "" {
 		c.Service.Label = "local.clashctl"
