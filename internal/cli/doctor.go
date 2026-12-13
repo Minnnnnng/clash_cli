@@ -8,12 +8,22 @@ import (
 )
 
 func newDoctorCmd(app *App) *cobra.Command {
-	return &cobra.Command{
+	var fix bool
+	cmd := &cobra.Command{
 		Use:   "doctor",
-		Short: "Run 12-point health diagnostics and print actionable fix commands",
+		Short: "Run 12-point health diagnostics (and optional deterministic --fix)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			results := app.Doctor.RunAll(cmd.Context())
+			var (
+				fixes   []doctor.FixAction
+				results []doctor.CheckResult
+			)
+			if fix {
+				fixes, results = app.Doctor.Fix(cmd.Context())
+			} else {
+				results = app.Doctor.RunAll(cmd.Context())
+			}
+
 			fails := 0
 			warns := 0
 			oks := 0
@@ -43,18 +53,43 @@ func newDoctorCmd(app *App) *cobra.Command {
 						FixHint: r.FixHint,
 					}
 				}
-				if err := app.writeJSON(map[string]any{
+				payload := map[string]any{
 					"results": items,
 					"ok":      oks,
 					"warn":    warns,
 					"fail":    fails,
-				}); err != nil {
+				}
+				if fix {
+					if fixes == nil {
+						fixes = []doctor.FixAction{}
+					}
+					payload["fixes"] = fixes
+				}
+				if err := app.writeJSON(payload); err != nil {
 					return err
 				}
 				if fails > 0 {
 					return fmt.Errorf("doctor found %d failure(s) and %d warning(s)", fails, warns)
 				}
 				return nil
+			}
+			if fix {
+				if len(fixes) == 0 {
+					fmt.Fprintln(app.Out, app.Style.Dim("No deterministic fixes needed."))
+				} else {
+					for _, fx := range fixes {
+						var badge string
+						switch fx.Status {
+						case "fixed":
+							badge = app.Style.Green("[FIXED]")
+						case "skipped":
+							badge = app.Style.Yellow("[SKIP] ")
+						default:
+							badge = app.Style.Red("[FAIL] ")
+						}
+						fmt.Fprintf(app.Out, "%s %-18s %s\n", badge, fx.Target+":", fx.Detail)
+					}
+				}
 			}
 			for _, res := range results {
 				var badge string
@@ -77,4 +112,6 @@ func newDoctorCmd(app *App) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&fix, "fix", false, "apply safe deterministic fixes (0700 dirs, stale socket/pid, dead-port proxy drift)")
+	return cmd
 }
