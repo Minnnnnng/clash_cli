@@ -142,6 +142,49 @@ func newServiceCmd(app *App) *cobra.Command {
 				}
 				coreSt, _ := app.Core.Status(cmd.Context())
 
+				if app.JSON {
+					type serviceJSON struct {
+						Label       string `json:"label"`
+						PlistPath   string `json:"plist_path"`
+						PlistExists bool   `json:"plist_exists"`
+						Loaded      bool   `json:"loaded"`
+						PID         int    `json:"pid"`
+					}
+					type coreJSON struct {
+						Running    bool   `json:"running"`
+						PID        int    `json:"pid"`
+						User       string `json:"user,omitempty"`
+						Version    string `json:"version,omitempty"`
+						PortOpen   bool   `json:"port_open"`
+						SocketUp   bool   `json:"socket_up"`
+						ViaLaunchd bool   `json:"via_launchd"`
+					}
+					out := struct {
+						Service serviceJSON `json:"service"`
+						Core    *coreJSON   `json:"core,omitempty"`
+					}{
+						Service: serviceJSON{
+							Label:       svcInfo.Label,
+							PlistPath:   svcInfo.PlistPath,
+							PlistExists: svcInfo.PlistExists,
+							Loaded:      svcInfo.Loaded,
+							PID:         svcInfo.PID,
+						},
+					}
+					if coreSt != nil {
+						out.Core = &coreJSON{
+							Running:    coreSt.Running,
+							PID:        coreSt.PID,
+							User:       coreSt.User,
+							Version:    coreSt.Version,
+							PortOpen:   coreSt.PortOpen,
+							SocketUp:   coreSt.SocketUp,
+							ViaLaunchd: coreSt.ViaLaunchd,
+						}
+					}
+					return app.writeJSON(out)
+				}
+
 				fmt.Fprintf(app.Out, "label:   %s\n", svcInfo.Label)
 				fmt.Fprintf(app.Out, "plist:   %s (%v)\n", svcInfo.PlistPath, svcInfo.PlistExists)
 				fmt.Fprintf(app.Out, "loaded:  %v\n", svcInfo.Loaded)

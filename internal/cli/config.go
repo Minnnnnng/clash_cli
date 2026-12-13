@@ -195,6 +195,18 @@ var configFields = []configField{
 			return nil
 		},
 	},
+	{
+		key: "ui.theme",
+		get: func(c *config.Config) any { return c.UI.Theme },
+		set: func(c *config.Config, v string) error {
+			val, err := parseEnum(v, []string{"tokyo-night", "catppuccin", "one-dark"}, "ui.theme")
+			if err != nil {
+				return err
+			}
+			c.UI.Theme = val
+			return nil
+		},
+	},
 }
 
 func newConfigCmd(app *App) *cobra.Command {

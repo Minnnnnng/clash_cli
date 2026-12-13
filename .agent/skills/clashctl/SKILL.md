@@ -13,7 +13,7 @@ Use `clashctl` non-interactive subcommands to inspect state, diagnose network is
    - Do **not** run `clashctl dashboard` (`dash` / `ui`), which launches a full-screen TUI.
    - Do **not** pass `-f` / `--follow` to `log`, or `-w` / `--watch` to `connections` / `traffic`; omit those flags to get a finite snapshot.
    - Do **not** run `clashctl boot` (hidden `launchd` internal entrypoint); use `start`, `stop`, `restart`, or `service`.
-2. **Prefer `--json` for read/query commands** — `status`, `doctor`, `nodes`, `connections`, `providers list`, `profile list`, and `config list|get|set|path` all support `--json`. Structured output avoids table-alignment parsing mistakes.
+2. **Prefer `--json` for read/query commands** — `version`, `status`, `doctor`, `nodes`, `test`, `mode`, `tun`, `service status`, `connections`, `traffic` (snapshot only, not `--watch`), `providers list`, `profile list|update|diff|backup`, and `config list|get|set|path` all support `--json`. Structured output avoids table-alignment parsing mistakes.
 3. **Use `clashctl config set` instead of editing YAML by hand** — `config set` validates ranges, enums, and socket path limits before writing `config.yaml` atomically.
 4. **Understand side effects before mutating**:
    - `clashctl stop` also disables `clashctl`-managed macOS system proxy entries.
@@ -84,7 +84,7 @@ Use `clashctl` non-interactive subcommands to inspect state, diagnose network is
    ```bash
    clashctl config list --json
    ```
-2. Update validated keys (e.g. `core.log_level`, `core.mixed_port`, `proxy.bypass`, `subscription.proxy_mode`, `test.concurrency`):
+2. Update validated keys (e.g. `core.log_level`, `core.mixed_port`, `proxy.bypass`, `subscription.proxy_mode`, `test.concurrency`, `ui.theme`):
    ```bash
    clashctl config set core.log_level debug --json
    clashctl config set proxy.bypass "127.0.0.1,localhost,*.local,*.corp"

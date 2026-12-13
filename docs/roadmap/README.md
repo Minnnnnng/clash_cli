@@ -34,7 +34,7 @@
 
 | 节点 | 目标版本 | 主题 | 核心解决的真实问题 | 状态 | 详细文档 |
 | --- | --- | --- | --- | --- | --- |
-| **节点 1** | `v1.0.0` | 基线收敛、版本体系与契约齐平 | 分支收口、Git Tag 版本体系、CLI 配置与 `--json` 契约完整、本地构建顺手 | `In Progress` | [m1-v1.0-baseline.md](./m1-v1.0-baseline.md) |
+| **节点 1** | `v1.0.0` | 基线收敛、版本体系与契约齐平 | 分支收口、Git Tag 版本体系、CLI 配置与 `--json` 契约完整、本地构建顺手 | `Done` | [m1-v1.0-baseline.md](./m1-v1.0-baseline.md) |
 | **节点 2** | `v1.1` | 静默自治与网络韧性 | 订阅自动更新落空、切网/休眠唤醒后系统代理漂移、FakeIP 缓存污染 | `Planned` | [m2-v1.1-autonomy.md](./m2-v1.1-autonomy.md) |
 | **节点 3** | `v1.2` | 受控的 macOS TUN 完整闭环 | 终端/CLI/UDP 流量无法走代理、`tun on` 缺少原生低权限提权方案 | `Planned` | [m3-v1.2-tun.md](./m3-v1.2-tun.md) |
 | **节点 4** | `v1.3` | 路由排障与声明式规则工作流 | 分流难定位、改规则需手改 `Merge.yaml`、按关键字/倍率筛选测速选路 | `Planned` | [m4-v1.3-routing.md](./m4-v1.3-routing.md) |

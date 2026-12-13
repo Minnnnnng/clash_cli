@@ -175,6 +175,43 @@ func newProfileCmd(app *App) *cobra.Command {
 					results = []*profile.UpdateResult{res}
 				}
 			}
+			if app.JSON {
+				type updateResultJSON struct {
+					Name       string   `json:"name"`
+					OldNodes   int      `json:"old_nodes"`
+					NewNodes   int      `json:"new_nodes"`
+					Reloaded   bool     `json:"reloaded"`
+					UsedProxy  bool     `json:"used_proxy"`
+					BackupName string   `json:"backup_name"`
+					Warnings   []string `json:"warnings"`
+				}
+				items := make([]updateResultJSON, 0, len(results))
+				for _, r := range results {
+					warnings := r.Warnings
+					if warnings == nil {
+						warnings = []string{}
+					}
+					items = append(items, updateResultJSON{
+						Name:       r.Name,
+						OldNodes:   r.OldNodes,
+						NewNodes:   r.NewNodes,
+						Reloaded:   r.Reloaded,
+						UsedProxy:  r.UsedProxy,
+						BackupName: r.BackupName,
+						Warnings:   warnings,
+					})
+				}
+				payload := map[string]any{
+					"results": items,
+				}
+				if updateErr != nil {
+					payload["error"] = updateErr.Error()
+				}
+				if err := app.writeJSON(payload); err != nil {
+					return err
+				}
+				return updateErr
+			}
 			for _, r := range results {
 				proxyNote := ""
 				if r.UsedProxy {
@@ -211,6 +248,21 @@ func newProfileCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if app.JSON {
+				return app.writeJSON(map[string]any{
+					"backup_name":    res.BackupName,
+					"old_nodes":      res.OldNodes,
+					"new_nodes":      res.NewNodes,
+					"added_nodes":    nonNilStrings(res.AddedNodes),
+					"removed_nodes":  nonNilStrings(res.RemovedNodes),
+					"old_groups":     res.OldGroups,
+					"new_groups":     res.NewGroups,
+					"added_groups":   nonNilStrings(res.AddedGroups),
+					"removed_groups": nonNilStrings(res.RemovedGroups),
+					"old_rules":      res.OldRules,
+					"new_rules":      res.NewRules,
+				})
+			}
 			fmt.Fprintf(app.Out, "diff against backup %s:\n", app.Style.Bold(res.BackupName))
 			fmt.Fprintf(app.Out, "  nodes:  %d -> %d (+%d / -%d)\n", res.OldNodes, res.NewNodes, len(res.AddedNodes), len(res.RemovedNodes))
 			fmt.Fprintf(app.Out, "  groups: %d -> %d (+%d / -%d)\n", res.OldGroups, res.NewGroups, len(res.AddedGroups), len(res.RemovedGroups))
@@ -243,6 +295,22 @@ func newProfileCmd(app *App) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				if app.JSON {
+					type backupJSON struct {
+						Name      string `json:"name"`
+						Path      string `json:"path"`
+						CreatedAt string `json:"created_at"`
+					}
+					out := make([]backupJSON, 0, len(items))
+					for _, b := range items {
+						out = append(out, backupJSON{
+							Name:      b.Name,
+							Path:      b.Path,
+							CreatedAt: b.CreatedAt.UTC().Format(time.RFC3339),
+						})
+					}
+					return app.writeJSON(out)
+				}
 				if len(items) == 0 {
 					fmt.Fprintln(app.Out, app.Style.Dim("No backups found."))
 					return nil
@@ -263,6 +331,13 @@ func newProfileCmd(app *App) *cobra.Command {
 			info, err := profile.CreateBackup(app.Paths, activeFile)
 			if err != nil {
 				return err
+			}
+			if app.JSON {
+				return app.writeJSON(map[string]string{
+					"name":       info.Name,
+					"path":       info.Path,
+					"created_at": info.CreatedAt.UTC().Format(time.RFC3339),
+				})
 			}
 			fmt.Fprintf(app.Out, "backup created: %s (%s)\n", info.Name, info.Path)
 			return nil
@@ -306,4 +381,11 @@ func newProfileCmd(app *App) *cobra.Command {
 
 	cmd.AddCommand(addCmd, removeCmd, listCmd, useCmd, updateCmd, diffCmd, backupCmd, restoreCmd)
 	return cmd
+}
+
+func nonNilStrings(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
 }
