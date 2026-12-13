@@ -46,6 +46,7 @@ type Client interface {
 	RuleProviders(ctx context.Context) (map[string]RuleProviderInfo, error)
 	UpdateProxyProvider(ctx context.Context, name string) error
 	UpdateRuleProvider(ctx context.Context, name string) error
+	UpdateGeoData(ctx context.Context) error
 }
 
 // APIError captures non-2xx HTTP responses from mihomo with socket and body context.
@@ -272,6 +273,11 @@ func (c *UnixClient) UpdateProxyProvider(ctx context.Context, name string) error
 // UpdateRuleProvider triggers a refresh of the named rule provider.
 func (c *UnixClient) UpdateRuleProvider(ctx context.Context, name string) error {
 	return c.doJSON(ctx, c.slowClient, http.MethodPut, buildEndpoint("", "providers", "rules", name), nil, nil)
+}
+
+// UpdateGeoData triggers mihomo to refresh its GeoIP/GeoSite/MMDB databases.
+func (c *UnixClient) UpdateGeoData(ctx context.Context) error {
+	return c.doJSON(ctx, c.slowClient, http.MethodPost, buildEndpoint("", "configs", "geo"), nil, nil)
 }
 
 func buildEndpoint(rawQuery string, segments ...string) *url.URL {

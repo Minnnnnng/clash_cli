@@ -9,16 +9,18 @@ import (
 	"clashctl/internal/ui"
 )
 
-// ShowTraffic prints either a single bandwidth snapshot with cumulative totals (watch=false)
-// or a continuous live UP/DOWN rate stream until ctx is cancelled (watch=true).
-func ShowTraffic(ctx context.Context, client mihomo.Client, watch bool, out io.Writer, style *ui.Style) error {
-	if !watch {
-		return showTrafficSnapshot(ctx, client, out, style)
-	}
-	return streamTraffic(ctx, client, out, style)
+// TrafficSnapshot captures a single bandwidth sample and cumulative totals.
+type TrafficSnapshot struct {
+	UpBps         int64 `json:"up_bps"`
+	DownBps       int64 `json:"down_bps"`
+	UploadTotal   int64 `json:"upload_total"`
+	DownloadTotal int64 `json:"download_total"`
+	hasTotals     bool
 }
 
-func showTrafficSnapshot(ctx context.Context, client mihomo.Client, out io.Writer, style *ui.Style) error {
+// FetchTrafficSnapshot reads a single bandwidth sample from /traffic and
+// enriches it with cumulative upload/download totals from /connections.
+func FetchTrafficSnapshot(ctx context.Context, client mihomo.Client) (*TrafficSnapshot, error) {
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -29,7 +31,7 @@ func showTrafficSnapshot(ctx context.Context, client mihomo.Client, out io.Write
 	for !gotEvent && (events != nil || errs != nil) {
 		select {
 		case <-ctx.Done():
-			return nil
+			return nil, ctx.Err()
 		case err, ok := <-errs:
 			if !ok {
 				errs = nil
@@ -37,9 +39,9 @@ func showTrafficSnapshot(ctx context.Context, client mihomo.Client, out io.Write
 			}
 			if err != nil {
 				if ctx.Err() != nil {
-					return nil
+					return nil, ctx.Err()
 				}
-				return err
+				return nil, err
 			}
 		case ev, ok := <-events:
 			if !ok {
@@ -53,21 +55,51 @@ func showTrafficSnapshot(ctx context.Context, client mihomo.Client, out io.Write
 	}
 
 	if !gotEvent {
-		return fmt.Errorf("traffic stream closed without events")
+		return nil, fmt.Errorf("traffic stream closed without events")
 	}
 
-	upRate := FormatRate(first.Up)
-	downRate := FormatRate(first.Down)
+	snap := &TrafficSnapshot{
+		UpBps:   first.Up,
+		DownBps: first.Down,
+	}
+	if conns, err := client.Connections(ctx); err == nil && conns != nil {
+		snap.UploadTotal = conns.UploadTotal
+		snap.DownloadTotal = conns.DownloadTotal
+		snap.hasTotals = true
+	}
+	return snap, nil
+}
+
+// ShowTraffic prints either a single bandwidth snapshot with cumulative totals (watch=false)
+// or a continuous live UP/DOWN rate stream until ctx is cancelled (watch=true).
+func ShowTraffic(ctx context.Context, client mihomo.Client, watch bool, out io.Writer, style *ui.Style) error {
+	if !watch {
+		return showTrafficSnapshot(ctx, client, out, style)
+	}
+	return streamTraffic(ctx, client, out, style)
+}
+
+func showTrafficSnapshot(ctx context.Context, client mihomo.Client, out io.Writer, style *ui.Style) error {
+	snap, err := FetchTrafficSnapshot(ctx, client)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
+
+	upRate := FormatRate(snap.UpBps)
+	downRate := FormatRate(snap.DownBps)
 	fmt.Fprintf(out, "%s %s  %s %s\n", style.Cyan("UP:"), upRate, style.Green("DOWN:"), downRate)
 
-	if conns, err := client.Connections(ctx); err == nil && conns != nil {
+	if snap.hasTotals {
 		fmt.Fprintf(
 			out,
 			"%s %s  %s %s\n",
 			style.Dim("Total UP:"),
-			FormatBytes(conns.UploadTotal),
+			FormatBytes(snap.UploadTotal),
 			style.Dim("Total DOWN:"),
-			FormatBytes(conns.DownloadTotal),
+			FormatBytes(snap.DownloadTotal),
 		)
 	}
 	return nil

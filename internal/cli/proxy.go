@@ -54,9 +54,77 @@ func newStatusCmd(app *App) *cobra.Command {
 		Short: "Show system proxy, core mode/TUN, and active proxy group selections",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			statuses, err := app.SysProxy.Status(cmd.Context())
-			if err != nil {
-				fmt.Fprintf(app.Out, "system proxy: %s (%v)\n", app.Style.Yellow("unavailable"), err)
+			statuses, proxyErr := app.SysProxy.Status(cmd.Context())
+			ver, verErr := app.Client.Version(cmd.Context())
+
+			if app.JSON {
+				type proxySvcJSON struct {
+					Service  string   `json:"service"`
+					Enabled  []string `json:"enabled"`
+					Mismatch []string `json:"mismatch,omitempty"`
+				}
+				out := map[string]any{
+					"mixed_port": app.Config.Core.MixedPort,
+				}
+				if proxyErr != nil {
+					out["system_proxy_error"] = proxyErr.Error()
+				} else {
+					var active []proxySvcJSON
+					port := app.Config.Core.MixedPort
+					for _, st := range statuses {
+						var protos, mismatches []string
+						for _, p := range []struct {
+							label   string
+							enabled bool
+							server  string
+							pPort   int
+						}{
+							{label: "HTTP", enabled: st.HTTP.Enabled, server: st.HTTP.Server, pPort: st.HTTP.Port},
+							{label: "HTTPS", enabled: st.HTTPS.Enabled, server: st.HTTPS.Server, pPort: st.HTTPS.Port},
+							{label: "SOCKS", enabled: st.SOCKS.Enabled, server: st.SOCKS.Server, pPort: st.SOCKS.Port},
+						} {
+							if !p.enabled || p.server != "127.0.0.1" {
+								continue
+							}
+							protos = append(protos, fmt.Sprintf("%s:%d", p.label, p.pPort))
+							if p.pPort != port {
+								mismatches = append(mismatches, fmt.Sprintf("%s=%d", p.label, p.pPort))
+							}
+						}
+						if len(protos) > 0 {
+							active = append(active, proxySvcJSON{Service: st.Name, Enabled: protos, Mismatch: mismatches})
+						}
+					}
+					out["system_proxy"] = active
+				}
+				if verErr != nil {
+					out["core"] = map[string]any{"online": false}
+					return app.writeJSON(out)
+				}
+				cfgResp, err := app.Client.Configs(cmd.Context())
+				if err != nil {
+					return err
+				}
+				proxies, err := app.Client.Proxies(cmd.Context())
+				if err != nil {
+					return err
+				}
+				groups := make(map[string]string)
+				for _, g := range mihomo.SelectorGroups(proxies) {
+					groups[g] = proxies.Proxies[g].Now
+				}
+				out["core"] = map[string]any{
+					"online":  true,
+					"version": ver.Version,
+					"mode":    cfgResp.Mode,
+					"tun":     cfgResp.Tun.Enable,
+				}
+				out["groups"] = groups
+				return app.writeJSON(out)
+			}
+
+			if proxyErr != nil {
+				fmt.Fprintf(app.Out, "system proxy: %s (%v)\n", app.Style.Yellow("unavailable"), proxyErr)
 			} else {
 				port := app.Config.Core.MixedPort
 				shown := false
@@ -96,8 +164,7 @@ func newStatusCmd(app *App) *cobra.Command {
 				}
 			}
 
-			ver, err := app.Client.Version(cmd.Context())
-			if err != nil {
+			if verErr != nil {
 				fmt.Fprintf(app.Out, "core: %s (run: clashctl start)\n", app.Style.Red("down"))
 				return nil
 			}

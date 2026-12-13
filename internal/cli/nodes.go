@@ -38,6 +38,42 @@ func newNodesCmd(app *App) *cobra.Command {
 			}
 
 			lowerFilter := strings.ToLower(strings.TrimSpace(filter))
+			if app.JSON {
+				type nodeJSON struct {
+					ID       int    `json:"id"`
+					Name     string `json:"name"`
+					Display  string `json:"display"`
+					Rate     string `json:"rate,omitempty"`
+					Selected bool   `json:"selected"`
+					DelayMs  *int   `json:"delay_ms,omitempty"`
+				}
+				items := make([]nodeJSON, 0, len(grp.All))
+				for idx, name := range grp.All {
+					if lowerFilter != "" && !strings.Contains(strings.ToLower(name), lowerFilter) {
+						continue
+					}
+					disp, rate := ui.SplitRate(name)
+					var delayPtr *int
+					if info, exists := pdata.Proxies[name]; exists && len(info.History) > 0 {
+						d := info.History[len(info.History)-1].Delay
+						delayPtr = &d
+					}
+					items = append(items, nodeJSON{
+						ID:       idx + 1,
+						Name:     name,
+						Display:  disp,
+						Rate:     rate,
+						Selected: grp.Now == name,
+						DelayMs:  delayPtr,
+					})
+				}
+				return app.writeJSON(map[string]any{
+					"group": group,
+					"now":   grp.Now,
+					"nodes": items,
+				})
+			}
+
 			for idx, name := range grp.All {
 				if lowerFilter != "" && !strings.Contains(strings.ToLower(name), lowerFilter) {
 					continue
@@ -169,8 +205,10 @@ func newTestCmd(app *App) *cobra.Command {
 				return fmt.Errorf("no such group: %s", group)
 			}
 
-			fmt.Fprintf(app.Out, "== %s: %d nodes (concurrency %d, timeout %s)\n", group, len(grp.All), concurrency, timeout)
-			fmt.Fprintf(app.Out, "%s\n", app.Style.Dim(fmt.Sprintf("%4s  %s  rate    delay", "ID", ui.PadWidth("node", 34))))
+			if !app.JSON {
+				fmt.Fprintf(app.Out, "== %s: %d nodes (concurrency %d, timeout %s)\n", group, len(grp.All), concurrency, timeout)
+				fmt.Fprintf(app.Out, "%s\n", app.Style.Dim(fmt.Sprintf("%4s  %s  rate    delay", "ID", ui.PadWidth("node", 34))))
+			}
 
 			type testJob struct {
 				idx  int
@@ -233,14 +271,23 @@ func newTestCmd(app *App) *cobra.Command {
 				close(results)
 			}()
 
-			var passed []testResult
+			var (
+				allResults []testResult
+				passed     []testResult
+			)
 			for res := range results {
+				if res.ok {
+					passed = append(passed, res)
+				}
+				if app.JSON {
+					allResults = append(allResults, res)
+					continue
+				}
 				nf := app.Style.NameField(res.disp, res.isCurrent, 34)
 				rc := app.Style.ColorRate(res.rate)
 				delayText := "FAIL"
 				if res.ok {
 					delayText = fmt.Sprintf("%dms", res.delay)
-					passed = append(passed, res)
 				}
 				dc := app.Style.ColorDelay(delayText)
 				fmt.Fprintf(app.Out, "%4d  %s %s %s\n", res.idx, nf, rc, dc)
@@ -250,13 +297,69 @@ func newTestCmd(app *App) *cobra.Command {
 				return cmd.Context().Err()
 			}
 
-			if len(passed) > 0 && top > 0 {
+			if len(passed) > 0 {
 				sort.Slice(passed, func(i, j int) bool {
 					if passed[i].delay == passed[j].delay {
 						return passed[i].idx < passed[j].idx
 					}
 					return passed[i].delay < passed[j].delay
 				})
+			}
+
+			if app.JSON {
+				sort.Slice(allResults, func(i, j int) bool {
+					return allResults[i].idx < allResults[j].idx
+				})
+				type testNodeJSON struct {
+					ID       int    `json:"id"`
+					Name     string `json:"name"`
+					Display  string `json:"display"`
+					Rate     string `json:"rate,omitempty"`
+					Selected bool   `json:"selected"`
+					DelayMs  *int   `json:"delay_ms,omitempty"`
+					OK       bool   `json:"ok"`
+				}
+				toNodeJSON := func(r testResult) testNodeJSON {
+					var delayPtr *int
+					if r.ok {
+						d := r.delay
+						delayPtr = &d
+					}
+					return testNodeJSON{
+						ID:       r.idx,
+						Name:     r.name,
+						Display:  r.disp,
+						Rate:     r.rate,
+						Selected: r.isCurrent,
+						DelayMs:  delayPtr,
+						OK:       r.ok,
+					}
+				}
+				jsonResults := make([]testNodeJSON, 0, len(allResults))
+				for _, r := range allResults {
+					jsonResults = append(jsonResults, toNodeJSON(r))
+				}
+				fastestCount := 0
+				if top > 0 && len(passed) > 0 {
+					fastestCount = top
+					if len(passed) < fastestCount {
+						fastestCount = len(passed)
+					}
+				}
+				jsonFastest := make([]testNodeJSON, 0, fastestCount)
+				for _, r := range passed[:fastestCount] {
+					jsonFastest = append(jsonFastest, toNodeJSON(r))
+				}
+				return app.writeJSON(map[string]any{
+					"group":      group,
+					"test_url":   testURL,
+					"timeout_ms": timeoutMs,
+					"results":    jsonResults,
+					"fastest":    jsonFastest,
+				})
+			}
+
+			if len(passed) > 0 && top > 0 {
 				limit := top
 				if len(passed) < limit {
 					limit = len(passed)
@@ -297,6 +400,9 @@ func newModeCmd(app *App) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				if app.JSON {
+					return app.writeJSON(map[string]string{"mode": cfg.Mode})
+				}
 				fmt.Fprintln(app.Out, cfg.Mode)
 				return nil
 			}
@@ -313,6 +419,9 @@ func newModeCmd(app *App) *cobra.Command {
 			}
 			if err := app.Client.PatchMode(cmd.Context(), mode); err != nil {
 				return err
+			}
+			if app.JSON {
+				return app.writeJSON(map[string]string{"mode": mode})
 			}
 			fmt.Fprintf(app.Out, "mode -> %s\n", app.Style.Bold(mode))
 			return nil
@@ -331,6 +440,9 @@ func newTunCmd(app *App) *cobra.Command {
 				cfg, err := app.Client.Configs(cmd.Context())
 				if err != nil {
 					return err
+				}
+				if app.JSON {
+					return app.writeJSON(map[string]bool{"tun": cfg.Tun.Enable})
 				}
 				fmt.Fprintf(app.Out, "tun: %s\n", app.Style.ColorTun(cfg.Tun.Enable))
 				return nil
@@ -366,6 +478,9 @@ func newTunCmd(app *App) *cobra.Command {
 				return fmt.Errorf("mihomo rejected tun %s (check %s)", args[0], app.Paths.CoreLog)
 			}
 
+			if app.JSON {
+				return app.writeJSON(map[string]bool{"tun": cfg.Tun.Enable})
+			}
 			if target {
 				fmt.Fprintf(app.Out, "tun -> %s (auto-route active; system proxy can be disabled via: clashctl off)\n", app.Style.Green("on"))
 			} else {

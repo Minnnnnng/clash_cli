@@ -82,6 +82,9 @@ func newConnectionsCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if app.JSON {
+				return app.writeJSON(resp)
+			}
 			obs.RenderConnections(app.Out, resp, sortBy, wide, time.Now(), app.Style)
 			return nil
 		},
@@ -130,6 +133,16 @@ func newTrafficCmd(app *App) *cobra.Command {
 		Short: "Show current or live upload/download traffic rates",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if app.JSON {
+				if watch {
+					return fmt.Errorf("--json is not supported with --watch")
+				}
+				snap, err := obs.FetchTrafficSnapshot(cmd.Context(), app.Client)
+				if err != nil {
+					return err
+				}
+				return app.writeJSON(snap)
+			}
 			return obs.ShowTraffic(cmd.Context(), app.Client, watch, app.Out, app.Style)
 		},
 	}
@@ -153,6 +166,9 @@ func newProvidersCmd(app *App) *cobra.Command {
 			rows, err := obs.ListProviders(cmd.Context(), app.Client, listType)
 			if err != nil {
 				return err
+			}
+			if app.JSON {
+				return app.writeJSON(rows)
 			}
 			obs.RenderProviders(app.Out, rows, app.Style)
 			return nil
