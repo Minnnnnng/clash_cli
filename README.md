@@ -80,6 +80,7 @@ clashctl service enable
 | `clashctl test [group] [--top 5] [--concurrency 8]` | 并发测速并输出最快节点榜单（支持 `--json`，`Ctrl+C` 随时中断） |
 | `clashctl mode [rule\|r\|global\|g\|direct\|d]` | 查看或切换路由模式（支持 `--json`） |
 | `clashctl tun [status\|on\|off]` | 查看或切换 TUN（校验 `root` 进程并回读确认，支持 `--json`） |
+| `clashctl env [status\|on\|off\|init]` | 管理终端代理环境变量（`http_proxy`/`https_proxy`/`all_proxy`，支持 `--json` 与 Shell 自动集成） |
 
 ### 订阅与配置管理
 | 命令 | 说明 |

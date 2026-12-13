@@ -107,6 +107,7 @@ func NewRootCmd(out, errOut io.Writer, customApp *App) *cobra.Command {
 		newTestCmd(app),
 		newModeCmd(app),
 		newTunCmd(app),
+		newEnvCmd(app),
 	)
 	addGrouped("profiles",
 		newProfileCmd(app),
