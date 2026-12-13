@@ -122,14 +122,14 @@ func (m Model) renderDoctorSubpage(width, height int) string {
 
 	var title string
 	if m.overview.doctorLoading {
-		title = fmt.Sprintf("%s Overview > Doctor 12 Checks (%s Checking...)    [r]Rerun [h]Back",
+		title = fmt.Sprintf("%s Overview > Doctor 12 Checks (%s Checking...)    [r]Rerun [←/Esc]Back",
 			m.icons.Doctor, m.spinner.Frame())
 	} else {
 		updatedHint := ""
 		if !m.overview.doctorLastRun.IsZero() {
 			updatedHint = "  Updated " + m.overview.doctorLastRun.Format("15:04:05")
 		}
-		title = fmt.Sprintf("%s Overview > Doctor 12 Checks (%d OK, %d Warn, %d Fail%s)    [r]Rerun [h]Back",
+		title = fmt.Sprintf("%s Overview > Doctor 12 Checks (%d OK, %d Warn, %d Fail%s)    [r]Rerun [←/Esc]Back",
 			m.icons.Doctor, okCount, warnCount, failCount, updatedHint)
 	}
 
@@ -196,8 +196,8 @@ func (m Model) renderOverviewOffline(width, height int) string {
 		m.theme.Bold.Render("  Available actions:"),
 		"    [S] Start mihomo core now (core.Manager.Start)",
 		fmt.Sprintf("    [d] %s Open Doctor for 12 health checks & fix hints", m.icons.Doctor),
-		fmt.Sprintf("    [←/→] Switch to %s Profiles to check or restore backup", m.icons.Profiles),
-		fmt.Sprintf("    [←/→] Switch to %s Settings to check binary / port / launchd", m.icons.Settings),
+		fmt.Sprintf("    [3] Switch to %s Profiles to check or restore backup", m.icons.Profiles),
+		fmt.Sprintf("    [5] Switch to %s Settings to check binary / port / launchd", m.icons.Settings),
 		"",
 		m.theme.Dim.Render("  Polling core status every second; data refresh resumes automatically."),
 	}

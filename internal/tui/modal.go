@@ -21,6 +21,7 @@ const (
 	modalConnDetail
 	modalTextEdit
 	modalListEditor
+	modalActionMenu
 	modalHelp
 )
 
@@ -34,18 +35,29 @@ const (
 	confirmKillAllConns
 	confirmQuitUnsaved
 	confirmUpgradeMihomo
+	confirmResetSettings
 )
+
+type actionMenuItem struct {
+	ID       string
+	Label    string
+	Key      string
+	Danger   bool
+	Disabled bool
+	Hint     string
+}
 
 type modalState struct {
 	kind modalKind
 
 	// modalConfirm
-	title      string
-	lines      []string
-	action     confirmAction
-	payload    string
-	confirmBtn string
-	cancelBtn  string
+	title        string
+	lines        []string
+	action       confirmAction
+	payload      string
+	confirmBtn   string
+	cancelBtn    string
+	confirmFocus int // 0=confirm, 1=cancel
 
 	// modalAddProfile
 	nameInput   textInput
@@ -54,7 +66,8 @@ type modalState struct {
 	addFocus    int // 0=name, 1=source, 2=setActive
 
 	// modalConnDetail
-	conn mihomo.Connection
+	conn         mihomo.Connection
+	connBtnFocus int // 0=close conn, 1=back
 
 	// modalTextEdit
 	editFieldID string
@@ -71,19 +84,27 @@ type modalState struct {
 	listCursor   int
 	listAdding   bool // true while adding an entry inside list editor
 
+	// modalActionMenu
+	menuTitle  string
+	menuItems  []actionMenuItem
+	menuCursor int
+	menuCtx    string
+	menuTarget string
+
 	// modalHelp
 	helpScroll int
 }
 
 func (m *Model) openConfirmModal(title string, lines []string, action confirmAction, payload string) {
 	m.modal = modalState{
-		kind:       modalConfirm,
-		title:      title,
-		lines:      lines,
-		action:     action,
-		payload:    payload,
-		confirmBtn: "y / Enter Confirm",
-		cancelBtn:  "n / Esc Cancel",
+		kind:         modalConfirm,
+		title:        title,
+		lines:        lines,
+		action:       action,
+		payload:      payload,
+		confirmBtn:   "Confirm (y)",
+		cancelBtn:    "Cancel (n)",
+		confirmFocus: 0,
 	}
 }
 
@@ -102,8 +123,27 @@ func (m *Model) openAddProfileModal() {
 
 func (m *Model) openConnDetailModal(c mihomo.Connection) {
 	m.modal = modalState{
-		kind: modalConnDetail,
-		conn: c,
+		kind:         modalConnDetail,
+		conn:         c,
+		connBtnFocus: 1,
+	}
+}
+
+func (m *Model) openActionMenu(title, menuCtx, target string, items []actionMenuItem) {
+	cursor := 0
+	for i, it := range items {
+		if !it.Disabled {
+			cursor = i
+			break
+		}
+	}
+	m.modal = modalState{
+		kind:       modalActionMenu,
+		menuTitle:  title,
+		menuItems:  items,
+		menuCursor: cursor,
+		menuCtx:    menuCtx,
+		menuTarget: target,
 	}
 }
 
@@ -177,6 +217,8 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m.handleTextEditModalKey(msg)
 	case modalListEditor:
 		return m.handleListEditorModalKey(msg)
+	case modalActionMenu:
+		return m.handleActionMenuKey(msg)
 	case modalHelp:
 		return m.handleHelpModalKey(msg)
 	default:
@@ -185,30 +227,54 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	}
 }
 
+func (m Model) executeConfirmAction(action confirmAction, payload string) (Model, tea.Cmd) {
+	switch action {
+	case confirmRestartCore:
+		return m, m.restartCoreCmd()
+	case confirmDeleteProfile:
+		return m, m.deleteProfileCmd(payload)
+	case confirmRestoreBackup:
+		return m, m.restoreBackupCmd(payload)
+	case confirmKillAllConns:
+		return m, m.killAllConnsCmd()
+	case confirmQuitUnsaved:
+		m.quitting = true
+		m.stopAllStreams()
+		return m, tea.Quit
+	case confirmUpgradeMihomo:
+		return m.startMihomoUpgrade()
+	case confirmResetSettings:
+		return m.resetSettingsCategoryAndSave()
+	}
+	return m, nil
+}
+
 func (m Model) handleConfirmModalKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch msg.String() {
-	case "y", "Y", "enter":
+	case "left", "h":
+		m.modal.confirmFocus = 0
+		return m, nil
+	case "right", "l":
+		m.modal.confirmFocus = 1
+		return m, nil
+	case "tab", "shift+tab":
+		m.modal.confirmFocus = 1 - m.modal.confirmFocus
+		return m, nil
+	case "enter":
+		action := m.modal.action
+		payload := m.modal.payload
+		focus := m.modal.confirmFocus
+		m.closeModal()
+		if focus == 0 {
+			return m.executeConfirmAction(action, payload)
+		}
+		return m, nil
+	case "y", "Y":
 		action := m.modal.action
 		payload := m.modal.payload
 		m.closeModal()
-		switch action {
-		case confirmRestartCore:
-			return m, m.restartCoreCmd()
-		case confirmDeleteProfile:
-			return m, m.deleteProfileCmd(payload)
-		case confirmRestoreBackup:
-			return m, m.restoreBackupCmd(payload)
-		case confirmKillAllConns:
-			return m, m.killAllConnsCmd()
-		case confirmQuitUnsaved:
-			m.quitting = true
-			m.stopAllStreams()
-			return m, tea.Quit
-		case confirmUpgradeMihomo:
-			return m.startMihomoUpgrade()
-		}
-		return m, nil
-	case "n", "N", "h", "left", "esc", "ctrl+c":
+		return m.executeConfirmAction(action, payload)
+	case "n", "N", "esc", "ctrl+c":
 		m.closeModal()
 		return m, nil
 	}
@@ -286,7 +352,24 @@ func (m *Model) syncAddProfileFocus() {
 
 func (m Model) handleConnDetailModalKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch msg.String() {
-	case "h", "left", "esc", "q":
+	case "left", "h":
+		m.modal.connBtnFocus = 0
+		return m, nil
+	case "right", "l":
+		m.modal.connBtnFocus = 1
+		return m, nil
+	case "tab", "shift+tab":
+		m.modal.connBtnFocus = 1 - m.modal.connBtnFocus
+		return m, nil
+	case "enter":
+		id := m.modal.conn.ID
+		focus := m.modal.connBtnFocus
+		m.closeModal()
+		if focus == 0 && id != "" {
+			return m, m.killConnCmd(id)
+		}
+		return m, nil
+	case "esc", "q":
 		m.closeModal()
 		return m, nil
 	case "x":
@@ -344,7 +427,7 @@ func (m Model) handleListEditorModalKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 					m.modal.listItems = append(m.modal.listItems, val)
 				}
 				m.modal.listCursor = len(m.modal.listItems) - 1
-				m.syncListModalToSettings()
+				return m, m.syncListModalToSettings()
 			}
 			return m, nil
 		}
@@ -354,9 +437,9 @@ func (m Model) handleListEditorModalKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 
 	switch msg.String() {
 	case "h", "left", "esc":
-		m.syncListModalToSettings()
+		cmd := m.syncListModalToSettings()
 		m.closeModal()
-		return m, nil
+		return m, cmd
 	case "j", "down":
 		if m.modal.listCursor < len(m.modal.listItems)-1 {
 			m.modal.listCursor++
@@ -379,8 +462,7 @@ func (m Model) handleListEditorModalKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		cur := m.modal.listItems[m.modal.listCursor]
 		if m.modal.listFieldID == "proxy.services" {
 			m.modal.listSelected[cur] = !m.modal.listSelected[cur]
-			m.syncListModalToSettings()
-			return m, nil
+			return m, m.syncListModalToSettings()
 		}
 		if msg.String() != " " {
 			// Edit selected bypass entry via text modal, reopening or applying directly.
@@ -396,16 +478,16 @@ func (m Model) handleListEditorModalKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			if m.modal.listCursor >= len(m.modal.listItems) && m.modal.listCursor > 0 {
 				m.modal.listCursor--
 			}
-			m.syncListModalToSettings()
+			return m, m.syncListModalToSettings()
 		}
 		return m, nil
 	}
 	return m, nil
 }
 
-func (m *Model) syncListModalToSettings() {
+func (m *Model) syncListModalToSettings() tea.Cmd {
 	if m.settings.working == nil {
-		return
+		return nil
 	}
 	if m.modal.listFieldID == "proxy.services" {
 		var chosen []string
@@ -421,6 +503,163 @@ func (m *Model) syncListModalToSettings() {
 		m.settings.working.Proxy.Bypass = cp
 	}
 	m.settings.markDirty("proxy")
+	return m.autoSaveSettingsCmd("proxy")
+}
+
+func (m Model) handleActionMenuKey(msg tea.KeyMsg) (Model, tea.Cmd) {
+	items := m.modal.menuItems
+	switch msg.String() {
+	case "esc", "h", "left", "q":
+		m.closeModal()
+		return m, nil
+	case "j", "down":
+		if len(items) > 0 {
+			next := m.modal.menuCursor
+			for step := 0; step < len(items); step++ {
+				next = (next + 1) % len(items)
+				if !items[next].Disabled {
+					m.modal.menuCursor = next
+					break
+				}
+			}
+		}
+		return m, nil
+	case "k", "up":
+		if len(items) > 0 {
+			prev := m.modal.menuCursor
+			for step := 0; step < len(items); step++ {
+				prev = (prev + len(items) - 1) % len(items)
+				if !items[prev].Disabled {
+					m.modal.menuCursor = prev
+					break
+				}
+			}
+		}
+		return m, nil
+	case "g":
+		for i, it := range items {
+			if !it.Disabled {
+				m.modal.menuCursor = i
+				break
+			}
+		}
+		return m, nil
+	case "G":
+		for i := len(items) - 1; i >= 0; i-- {
+			if !items[i].Disabled {
+				m.modal.menuCursor = i
+				break
+			}
+		}
+		return m, nil
+	case "enter", "l", "right", " ":
+		if len(items) == 0 {
+			m.closeModal()
+			return m, nil
+		}
+		idx := clamp(m.modal.menuCursor, 0, len(items)-1)
+		it := items[idx]
+		if it.Disabled {
+			return m, nil
+		}
+		menuCtx := m.modal.menuCtx
+		target := m.modal.menuTarget
+		m.closeModal()
+		return m.executeActionMenuItem(it, menuCtx, target)
+	}
+
+	keyStr := msg.String()
+	for _, it := range items {
+		if !it.Disabled && it.Key != "" && it.Key == keyStr {
+			menuCtx := m.modal.menuCtx
+			target := m.modal.menuTarget
+			m.closeModal()
+			return m.executeActionMenuItem(it, menuCtx, target)
+		}
+	}
+	return m, nil
+}
+
+func (m Model) executeActionMenuItem(item actionMenuItem, menuCtx, target string) (Model, tea.Cmd) {
+	switch menuCtx {
+	case "proxy":
+		switch item.ID {
+		case "open_nodes":
+			if len(m.proxies.groups) > 0 {
+				m.proxies.focus = paneRight
+				m.proxies.nodeCursor = m.selectedNodeIndexInCurrentGroup()
+			}
+		case "switch_node":
+			return m.switchSelectedProxyNode()
+		case "test_node":
+			return m.testSelectedProxyNode()
+		case "test_group":
+			return m.triggerGroupBatchTest()
+		case "toggle_sort":
+			return m.toggleProxiesSort()
+		case "search":
+			m.proxies.focus = paneRight
+			m.proxies.searching = true
+			m.proxies.searchInput.Focus()
+		case "reload":
+			return m, m.loadProxiesCmd()
+		}
+	case "profile":
+		switch item.ID {
+		case "activate":
+			return m.activateProfileByName(target)
+		case "update":
+			return m.updateProfileByName(target)
+		case "diff":
+			m.profiles.diffFromLeft = true
+			return m, m.openProfileDiffForNameCmd(target, "")
+		case "backup":
+			m.setToast("Creating config backup...", toastInfo)
+			return m, m.createBackupCmd()
+		case "merge":
+			return m, m.openMergeEditorCmd()
+		case "delete":
+			m.promptDeleteProfile(target)
+		}
+	case "backup":
+		switch item.ID {
+		case "diff":
+			m.profiles.diffFromLeft = false
+			return m, m.openProfileDiffCmd(target)
+		case "restore":
+			m.promptRestoreBackup(target)
+		case "backup":
+			m.setToast("Creating config backup...", toastInfo)
+			return m, m.createBackupCmd()
+		}
+	case "inspect_conns":
+		switch item.ID {
+		case "details":
+			m.openSelectedConnDetail()
+		case "kill":
+			return m.killSelectedConn()
+		case "filter":
+			m.inspect.filtering = true
+			m.inspect.filterInput.Focus()
+		case "sort":
+			m.cycleInspectConnSort()
+		case "kill_all":
+			m.promptKillAllConns()
+		}
+	case "inspect_logs":
+		switch item.ID {
+		case "pause":
+			m.toggleInspectLogPause()
+		case "level":
+			return m.cycleInspectLogLevel()
+		case "filter":
+			m.inspect.filtering = true
+			m.inspect.filterInput.Focus()
+		case "clear":
+			m.clearInspectLogs()
+		}
+	}
+	return m, nil
 }
 
 func (m Model) handleHelpModalKey(msg tea.KeyMsg) (Model, tea.Cmd) {
@@ -453,7 +692,23 @@ func (m Model) renderModal(maxW, maxH int) string {
 		title = m.theme.Yellow.Render("! " + m.modal.title)
 		body = append(body, m.modal.lines...)
 		body = append(body, "")
-		body = append(body, m.theme.Bold.Render(fmt.Sprintf("  [ %s ]    [ %s ]", m.modal.confirmBtn, m.modal.cancelBtn)))
+		cMark, xMark := "  ", "  "
+		if m.modal.confirmFocus == 0 {
+			cMark = "▸ "
+		} else {
+			xMark = "▸ "
+		}
+		cBtn := "[ " + cMark + m.modal.confirmBtn + " ]"
+		xBtn := "[ " + xMark + m.modal.cancelBtn + " ]"
+		if m.modal.confirmFocus == 0 {
+			cBtn = m.theme.Title.Render(cBtn)
+			xBtn = m.theme.Dim.Render(xBtn)
+		} else {
+			cBtn = m.theme.Dim.Render(cBtn)
+			xBtn = m.theme.Title.Render(xBtn)
+		}
+		body = append(body, "  "+cBtn+"    "+xBtn)
+		body = append(body, "", m.theme.Dim.Render("  [←/→]Switch  [Enter/y]Confirm  [Esc/n]Cancel"))
 
 	case modalAddProfile:
 		title = m.theme.Title.Render(m.icons.Profiles + " Add Subscription / Local Profile")
@@ -505,6 +760,21 @@ func (m Model) renderModal(maxW, maxH int) string {
 		}
 		upRate, downRate := m.connRateForID(c.ID)
 		dur := obs.FormatDuration(c.Start, time.Now())
+		closeMark, backMark := "  ", "  "
+		if m.modal.connBtnFocus == 0 {
+			closeMark = "▸ "
+		} else {
+			backMark = "▸ "
+		}
+		closeBtn := "[ " + closeMark + "Close Connection (x) ]"
+		backBtn := "[ " + backMark + "Back (Esc) ]"
+		if m.modal.connBtnFocus == 0 {
+			closeBtn = m.theme.Red.Render(closeBtn)
+			backBtn = m.theme.Dim.Render(backBtn)
+		} else {
+			closeBtn = m.theme.Dim.Render(closeBtn)
+			backBtn = m.theme.Title.Render(backBtn)
+		}
 		body = append(body,
 			fmt.Sprintf("Host:     %s", truncateVisual(host, innerW-12)),
 			fmt.Sprintf("Dest IP:  %s (%s · %s)", destIP, c.Metadata.Network, c.Metadata.Type),
@@ -514,7 +784,9 @@ func (m Model) renderModal(maxW, maxH int) string {
 			fmt.Sprintf("Rate:     ▲ %s   ▼ %s", obs.FormatRate(upRate), obs.FormatRate(downRate)),
 			fmt.Sprintf("Traffic:  ▲ %s   ▼ %s  (uptime %s)", obs.FormatBytes(c.Upload), obs.FormatBytes(c.Download), dur),
 			"",
-			m.theme.Dim.Render("          [x] Close connection      [h / Esc] Back"),
+			"  "+closeBtn+"    "+backBtn,
+			"",
+			m.theme.Dim.Render("  [←/→]Switch  [Enter]Select  [x]Close  [Esc]Back"),
 		)
 
 	case modalTextEdit:
@@ -559,27 +831,70 @@ func (m Model) renderModal(maxW, maxH int) string {
 			body = append(body, "", m.theme.Dim.Render("  [j/k]Move [a]Add [l/Enter]Edit [x]Delete [h/Esc]Back"))
 		}
 
+	case modalActionMenu:
+		title = m.theme.Title.Render(m.modal.menuTitle)
+		if len(m.modal.menuItems) == 0 {
+			body = append(body, m.theme.Dim.Render("  (No actions available)"))
+		} else {
+			for i, it := range m.modal.menuItems {
+				mark := "  "
+				if i == m.modal.menuCursor && !it.Disabled {
+					mark = "▸ "
+				}
+				rightMeta := ""
+				if it.Hint != "" {
+					rightMeta = "(" + it.Hint + ")"
+				}
+				if it.Key != "" {
+					keyDisp := it.Key
+					if keyDisp == "enter" {
+						keyDisp = "Enter"
+					}
+					if rightMeta != "" {
+						rightMeta += " "
+					}
+					rightMeta += "[" + keyDisp + "]"
+				}
+				rightW := lipgloss.Width(rightMeta)
+				labelW := max(innerW-len(mark)-rightW-2, 10)
+				labelTxt := padRightVisual(truncateVisual(it.Label, labelW), labelW)
+				switch {
+				case it.Disabled:
+					labelTxt = m.theme.Dim.Render(labelTxt)
+				case it.Danger:
+					labelTxt = m.theme.Red.Render(labelTxt)
+				case i == m.modal.menuCursor:
+					labelTxt = m.theme.Title.Render(labelTxt)
+				}
+				row := mark + labelTxt
+				if rightMeta != "" {
+					row += "  " + m.theme.Dim.Render(rightMeta)
+				}
+				body = append(body, row)
+			}
+		}
+		body = append(body, "", m.theme.Dim.Render("  [↑/↓]Select  [Enter]Run  [Esc]Cancel"))
+
 	case modalHelp:
-		title = m.theme.Title.Render(m.icons.Inspect + " clashctl TUI Help   [h/Esc/?] Close")
+		title = m.theme.Title.Render(m.icons.Inspect + " clashctl TUI Help   [Esc/?] Close")
 		helpLines := []string{
-			m.theme.Bold.Render("[Tab Navigation]"),
-			"  1..5       Jump to Overview/Proxies/Profiles/Inspect/Settings",
-			"  ←/→/Tab    Cycle tabs (Shift+Tab reverses)",
-			m.theme.Bold.Render("[Vim Hierarchy (All Tabs)]"),
-			"  j / k      Move down / up (with viewport scroll)",
-			"  l / Enter  Open submenu / right pane / details / edit",
-			"  h / Esc    Back to parent / left pane / close modal",
-			"  g / G      Jump to top / bottom (Ctrl+d/u half-page)",
+			m.theme.Bold.Render("[5-Key Navigation (All Tabs)]"),
+			"  1..5 / Tab Jump or cycle tabs (Shift+Tab reverses)",
+			"  ↑ / ↓ (j/k)Move cursor or scroll (g/G top/bottom, Ctrl+d/u page)",
+			"  ← / → (h/l)Switch pane, sub-view, or modal button",
+			"  Enter      Confirm, switch node, or open Action Menu",
+			"  Space      Open contextual Action Menu anywhere",
+			"  Esc        Back / cancel / close menu or modal",
 			m.theme.Bold.Render("[Global Controls]"),
 			"  Ctrl+T     Toggle TUN mode (verifies root & reads back)",
 			"  Ctrl+R     Rebuild runtime config & restart core (S: start)",
 			"  ? / q      Toggle help / Quit TUI",
-			m.theme.Bold.Render("[Tab Shortcuts]"),
+			m.theme.Bold.Render("[Tab Accelerators]"),
 			"  Overview:  d Doctor | m Mode | p SysProxy | t TUN | r Probe",
 			"  Proxies:   / Search | Enter Use | t Test | T Group | s Sort",
-			"  Profiles:  Enter Activate | u/U Update | a Add | x Del | d Diff | b/B Backup | e Merge",
-			"  Inspect:   / Filter | s Sort | x/X Close | v Level | Space Pause | C Clear",
-			"  Settings:  Space Toggle | Ctrl+S Save | a Re-apply | E/D/K Service",
+			"  Profiles:  Enter Actions | u/U Update | a Add | d Diff | b/B Backup | e Merge | x Del",
+			"  Inspect:   ←/→ Conns/Logs | / Filter | s Sort | x/X Close | p Pause | v Level | C Clear",
+			"  Settings:  Changes auto-save; Enter/Space edits or runs action rows",
 			m.theme.Bold.Render("[Process Resource Thresholds]"),
 			"  CPU:       < 20% White (OK) | 20%~60% Yellow (High) | >= 60% Red (Crit)",
 			"  MEM:       < 150 MiB White (OK) | 150~400 MiB Yellow (High) | >= 400 MiB Red (Crit)",

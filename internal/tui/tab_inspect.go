@@ -33,7 +33,6 @@ const (
 const maxLogBufferLines = 1000
 
 type inspectState struct {
-	focus   paneFocus
 	subView inspectSubView
 
 	// Connections state
@@ -41,7 +40,6 @@ type inspectState struct {
 	connRates  map[string][2]int64 // [upRate, downRate]
 	connCursor int
 	connSort   connSortMode
-	wideTable  bool
 
 	filtering   bool
 	filterInput textInput
@@ -119,37 +117,27 @@ func (m Model) handleInspectFilterKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 }
 
 func (m Model) handleInspectKey(msg tea.KeyMsg) (Model, tea.Cmd) {
-	if m.inspect.focus == paneLeft {
-		switch msg.String() {
-		case "j", "down":
-			if m.inspect.subView != inspectLogs {
-				m.inspect.subView = inspectLogs
-			}
-		case "k", "up":
-			if m.inspect.subView != inspectConnections {
-				m.inspect.subView = inspectConnections
-				m.stopLogStream()
-			}
-		case "l", "right", "enter":
-			m.inspect.focus = paneRight
-			if m.inspect.subView == inspectLogs && m.snap.CoreOnline {
-				return m, m.startLogStreamCmd()
-			}
-			return m, m.collectFastCmd()
-		}
-		return m, nil
-	}
-
-	// paneRight
-	if msg.String() == "/" {
+	switch msg.String() {
+	case "/":
 		m.inspect.filtering = true
 		m.inspect.filterInput.Focus()
 		return m, nil
-	}
-	if msg.String() == "h" || msg.String() == "left" || msg.String() == "esc" {
-		m.inspect.focus = paneLeft
+	case "left", "right", "h", "l":
+		if m.inspect.subView == inspectConnections {
+			m.inspect.subView = inspectLogs
+			if m.snap.CoreOnline {
+				return m, m.startLogStreamCmd()
+			}
+			return m, nil
+		}
+		m.inspect.subView = inspectConnections
+		m.stopLogStream()
+		return m, m.collectFastCmd()
+	case " ":
 		if m.inspect.subView == inspectLogs {
-			m.stopLogStream()
+			m.openInspectLogsActionMenu()
+		} else {
+			m.openInspectConnsActionMenu()
 		}
 		return m, nil
 	}
@@ -158,6 +146,98 @@ func (m Model) handleInspectKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m.handleInspectLogsKey(msg)
 	}
 	return m.handleInspectConnsKey(msg)
+}
+
+func (m *Model) openInspectConnsActionMenu() {
+	conns := m.filteredSortedConnections()
+	hasConn := len(conns) > 0
+	sortName := "Rate"
+	switch m.inspect.connSort {
+	case sortByTotal:
+		sortName = "Total"
+	case sortByDuration:
+		sortName = "Duration"
+	}
+	m.openActionMenu(m.icons.Conns+" Connection Actions", "inspect_conns", "", []actionMenuItem{
+		{ID: "details", Label: "View Connection Details", Key: "enter", Disabled: !hasConn},
+		{ID: "kill", Label: "Close Selected Connection", Key: "x", Danger: true, Disabled: !hasConn},
+		{ID: "filter", Label: "Filter Connections", Key: "/"},
+		{ID: "sort", Label: "Cycle Sort Order (current: " + sortName + ")", Key: "s"},
+		{ID: "kill_all", Label: "Close All Connections", Key: "X", Danger: true, Disabled: len(m.inspect.rawConns) == 0},
+	})
+}
+
+func (m *Model) openInspectLogsActionMenu() {
+	pauseLabel := "Pause Log Stream"
+	if m.inspect.paused {
+		pauseLabel = "Resume Log Stream"
+	}
+	m.openActionMenu(m.icons.Logs+" Log Stream Actions", "inspect_logs", "", []actionMenuItem{
+		{ID: "pause", Label: pauseLabel, Key: "p"},
+		{ID: "level", Label: "Cycle Log Level (<" + m.inspect.logLevel + ">)", Key: "v"},
+		{ID: "filter", Label: "Filter Logs", Key: "/"},
+		{ID: "clear", Label: "Clear Log Buffer", Key: "C", Danger: true, Disabled: len(m.inspect.logLines) == 0},
+	})
+}
+
+func (m *Model) openSelectedConnDetail() {
+	conns := m.filteredSortedConnections()
+	if len(conns) > 0 {
+		c := conns[clamp(m.inspect.connCursor, 0, len(conns)-1)]
+		m.openConnDetailModal(c)
+	}
+}
+
+func (m Model) killSelectedConn() (Model, tea.Cmd) {
+	conns := m.filteredSortedConnections()
+	if len(conns) > 0 {
+		c := conns[clamp(m.inspect.connCursor, 0, len(conns)-1)]
+		return m, m.killConnCmd(c.ID)
+	}
+	return m, nil
+}
+
+func (m *Model) cycleInspectConnSort() {
+	m.inspect.connSort = (m.inspect.connSort + 1) % 3
+	m.inspect.connCursor = 0
+}
+
+func (m *Model) promptKillAllConns() {
+	m.openConfirmModal(
+		"Close All Connections",
+		[]string{fmt.Sprintf("Close all %d active connections?", len(m.inspect.rawConns))},
+		confirmKillAllConns,
+		"",
+	)
+}
+
+func (m *Model) toggleInspectLogPause() {
+	m.inspect.paused = !m.inspect.paused
+	if !m.inspect.paused {
+		m.inspect.autoScroll = true
+	}
+}
+
+func (m Model) cycleInspectLogLevel() (Model, tea.Cmd) {
+	levels := []string{"debug", "info", "warning", "error"}
+	next := "info"
+	for i, lv := range levels {
+		if lv == m.inspect.logLevel {
+			next = levels[(i+1)%len(levels)]
+			break
+		}
+	}
+	m.inspect.logLevel = next
+	m.setToast("Log level -> "+next, toastInfo)
+	if m.snap.CoreOnline {
+		return m, m.startLogStreamCmd()
+	}
+	return m, nil
+}
+
+func (m *Model) clearInspectLogs() {
+	m.inspect.logLines = nil
+	m.inspect.logScroll = 0
 }
 
 func (m Model) handleInspectConnsKey(msg tea.KeyMsg) (Model, tea.Cmd) {
@@ -185,28 +265,14 @@ func (m Model) handleInspectConnsKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		if len(conns) > 0 {
 			m.inspect.connCursor = clamp(m.inspect.connCursor-8, 0, len(conns)-1)
 		}
-	case "l", "right", "enter":
-		if len(conns) > 0 {
-			c := conns[clamp(m.inspect.connCursor, 0, len(conns)-1)]
-			m.openConnDetailModal(c)
-		}
+	case "enter":
+		m.openSelectedConnDetail()
 	case "s":
-		m.inspect.connSort = (m.inspect.connSort + 1) % 3
-		m.inspect.connCursor = 0
-	case "w":
-		m.inspect.wideTable = !m.inspect.wideTable
+		m.cycleInspectConnSort()
 	case "x":
-		if len(conns) > 0 {
-			c := conns[clamp(m.inspect.connCursor, 0, len(conns)-1)]
-			return m, m.killConnCmd(c.ID)
-		}
+		return m.killSelectedConn()
 	case "X":
-		m.openConfirmModal(
-			"Close All Connections",
-			[]string{fmt.Sprintf("Close all %d active connections?", len(m.inspect.rawConns))},
-			confirmKillAllConns,
-			"",
-		)
+		m.promptKillAllConns()
 	}
 	return m, nil
 }
@@ -234,28 +300,12 @@ func (m Model) handleInspectLogsKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	case "ctrl+u":
 		m.inspect.autoScroll = false
 		m.inspect.logScroll = max(m.inspect.logScroll-8, 0)
-	case " ":
-		m.inspect.paused = !m.inspect.paused
-		if !m.inspect.paused {
-			m.inspect.autoScroll = true
-		}
+	case "p":
+		m.toggleInspectLogPause()
 	case "C":
-		m.inspect.logLines = nil
-		m.inspect.logScroll = 0
+		m.clearInspectLogs()
 	case "v":
-		levels := []string{"debug", "info", "warning", "error"}
-		next := "info"
-		for i, lv := range levels {
-			if lv == m.inspect.logLevel {
-				next = levels[(i+1)%len(levels)]
-				break
-			}
-		}
-		m.inspect.logLevel = next
-		m.setToast("Log level -> "+next, toastInfo)
-		if m.snap.CoreOnline {
-			return m, m.startLogStreamCmd()
-		}
+		return m.cycleInspectLogLevel()
 	}
 	return m, nil
 }
@@ -351,7 +401,7 @@ func (m Model) handleLogLine(msg logLineMsg) (Model, tea.Cmd) {
 			m.inspect.logLines = m.inspect.logLines[len(m.inspect.logLines)-maxLogBufferLines:]
 		}
 	}
-	if m.activeTab == TabInspect && m.inspect.focus == paneRight && m.inspect.subView == inspectLogs && m.inspect.logCh != nil {
+	if m.activeTab == TabInspect && m.inspect.subView == inspectLogs && m.inspect.logCh != nil {
 		return m, waitLogEventCmd(m.inspect.logCh, m.inspect.logErrCh)
 	}
 	return m, nil
@@ -360,7 +410,7 @@ func (m Model) handleLogLine(msg logLineMsg) (Model, tea.Cmd) {
 func (m Model) handleLogStreamErr(msg logStreamErrMsg) (Model, tea.Cmd) {
 	m.inspect.logCh = nil
 	m.inspect.logErrCh = nil
-	if msg.err != nil && m.activeTab == TabInspect && m.inspect.focus == paneRight && m.inspect.subView == inspectLogs {
+	if msg.err != nil && m.activeTab == TabInspect && m.inspect.subView == inspectLogs {
 		m.setToast("Log stream disconnected: "+msg.err.Error(), toastWarn)
 	}
 	return m, nil
@@ -432,51 +482,33 @@ func (m Model) filteredLogs() []mihomo.LogEvent {
 }
 
 func (m Model) renderInspect(width, height int) string {
-	if width <= 80 {
-		if m.inspect.focus == paneLeft {
-			return m.renderInspectLeftPane(width, height, true)
-		}
-		return m.renderInspectRightPane(width, height, true)
+	if m.inspect.subView == inspectLogs {
+		return m.renderInspectLogsPane(width, height, true)
 	}
-	leftW := splitPaneLeftWidth(width)
-	rightW := width - leftW
-	left := m.renderInspectLeftPane(leftW, height, m.inspect.focus == paneLeft)
-	right := m.renderInspectRightPane(rightW, height, m.inspect.focus == paneRight)
-	return lipgloss.JoinHorizontal(lipgloss.Top, left, right)
+	return m.renderInspectConnsPane(width, height, true)
 }
 
-func (m Model) renderInspectLeftPane(width, height int, focused bool) string {
-	title := m.icons.Inspect + " L1 Inspect"
-	cMark, lMark := "  ", "  "
-	if m.inspect.subView == inspectConnections {
-		cMark = "▸ "
-	} else {
-		lMark = "▸ "
-	}
+func (m Model) renderInspectSubViewHeader(extra string) string {
 	logStatus := "IDLE"
-	if m.inspect.logCh != nil {
-		logStatus = "LIVE"
-	}
 	if m.inspect.paused {
 		logStatus = "PAUSED"
+	} else if !m.snap.CoreOnline {
+		logStatus = "OFFLINE"
+	} else if m.inspect.logCh != nil {
+		logStatus = "LIVE"
 	}
-	connLine := fmt.Sprintf("%s%s Connections (%d)", cMark, m.icons.Conns, len(m.inspect.rawConns))
-	logLine := fmt.Sprintf("%s%s Logs (%s)", lMark, m.icons.Logs, logStatus)
+	connLabel := fmt.Sprintf("%s Connections (%d)", m.icons.Conns, len(m.inspect.rawConns))
+	logLabel := fmt.Sprintf("%s Logs (%s)", m.icons.Logs, logStatus)
 	if m.inspect.subView == inspectConnections {
-		connLine = m.theme.Title.Render(connLine)
+		connLabel = "[ ● " + connLabel + " ]"
 	} else {
-		logLine = m.theme.Title.Render(logLine)
+		logLabel = "[ ● " + logLabel + " ]"
 	}
-	lines := []string{connLine, logLine}
-	lines = appendCardHints(lines, max(width-4, 16), height, "[j/k]Select [l/Enter]Open", m.theme)
-	return renderPane(title, lines, width, height, focused, m.theme)
-}
-
-func (m Model) renderInspectRightPane(width, height int, focused bool) string {
-	if m.inspect.subView == inspectLogs {
-		return m.renderInspectLogsPane(width, height, focused)
+	title := connLabel + "   " + logLabel
+	if extra != "" {
+		title += "   · " + extra
 	}
-	return m.renderInspectConnsPane(width, height, focused)
+	return title
 }
 
 func (m Model) renderInspectConnsPane(width, height int, focused bool) string {
@@ -487,10 +519,7 @@ func (m Model) renderInspectConnsPane(width, height int, focused bool) string {
 	case sortByDuration:
 		sortName = "Duration"
 	}
-	title := fmt.Sprintf("%s L2 Connections (%d) · Sort:%s", m.icons.Conns, len(m.inspect.rawConns), sortName)
-	if width <= 80 {
-		title += " [h]Back"
-	}
+	title := m.renderInspectSubViewHeader("Sort:" + sortName)
 
 	innerW := max(width-4, 24)
 	searchLine := fmt.Sprintf("%s Search: / %s", m.icons.Search, m.inspect.filterInput.View(max(innerW-20, 10), m.theme))
@@ -505,7 +534,7 @@ func (m Model) renderInspectConnsPane(width, height int, focused bool) string {
 
 	if !m.snap.CoreOnline && len(conns) == 0 {
 		lines = append(lines, "", m.theme.Dim.Render("  Core offline; no active connections."))
-		hint := "[h]Back [/]Filter [s]Sort [x]Close [X]CloseAll [w]Wide"
+		hint := "[←/→]Logs  [/]Filter  [Space]Actions"
 		lines = appendCardHints(lines, innerW, height, hint, m.theme)
 		return renderPane(title, lines, width, height, focused, m.theme)
 	}
@@ -579,11 +608,11 @@ func (m Model) renderInspectConnsPane(width, height int, focused bool) string {
 		lines = append(lines, fmt.Sprintf("ID: %s · %s · %s:%s -> %s:%s",
 			sel.ID, sel.Metadata.Network, sel.Metadata.SourceIP, sel.Metadata.SourcePort,
 			sel.Metadata.DestinationIP, sel.Metadata.DestinationPort))
-		lines = append(lines, fmt.Sprintf("Rule: %s (%s) · Press [l] for full chain & details",
+		lines = append(lines, fmt.Sprintf("Rule: %s (%s) · Press [Enter] for full chain & details",
 			emptyOrDash(sel.Rule), emptyOrDash(sel.RulePayload)))
 	}
 
-	hint := "[h]Back [/]Filter [s]Sort [x]Close [X]CloseAll [w]Wide"
+	hint := "[←/→]Logs  [Enter]Details  [/]Filter  [Space]Actions"
 	if m.inspect.filtering {
 		hint = "[Type]Filter [Enter]Apply [Esc]Clear"
 	}
@@ -592,16 +621,7 @@ func (m Model) renderInspectConnsPane(width, height int, focused bool) string {
 }
 
 func (m Model) renderInspectLogsPane(width, height int, focused bool) string {
-	stateStr := "LIVE"
-	if m.inspect.paused {
-		stateStr = "PAUSED"
-	} else if !m.snap.CoreOnline {
-		stateStr = "OFFLINE"
-	}
-	title := fmt.Sprintf("%s L2 Logs (%s) · Level:<%s>", m.icons.Logs, stateStr, m.inspect.logLevel)
-	if width <= 80 {
-		title += " [h]Back"
-	}
+	title := m.renderInspectSubViewHeader(fmt.Sprintf("Level:<%s>", m.inspect.logLevel))
 
 	innerW := max(width-4, 24)
 	filterLine := fmt.Sprintf("%s Search: / %s", m.icons.Search, m.inspect.filterInput.View(max(innerW-16, 10), m.theme))
@@ -610,7 +630,7 @@ func (m Model) renderInspectLogsPane(width, height int, focused bool) string {
 	lines := []string{filterLine, m.theme.Dim.Render(strings.Repeat("─", innerW))}
 	listH := max(height-9, 2)
 	if len(logs) == 0 {
-		lines = append(lines, m.theme.Dim.Render("  (Waiting for logs; press [l] from left pane to start stream)"))
+		lines = append(lines, m.theme.Dim.Render("  (Waiting for live logs...)"))
 	} else {
 		maxScroll := max(len(logs)-listH, 0)
 		start := clamp(m.inspect.logScroll, 0, maxScroll)
@@ -645,7 +665,7 @@ func (m Model) renderInspectLogsPane(width, height int, focused bool) string {
 	}
 	lines[len(lines)-2] = m.theme.Dim.Render(strings.Repeat("─", innerW))
 	lines[len(lines)-1] = m.theme.Dim.Render(fmt.Sprintf("Buffer: %d/%d lines · Auto-scroll %s", len(m.inspect.logLines), maxLogBufferLines, scrollTag))
-	hint := "[h]Back [j/k]Scroll [v]Level [/]Filter [Space]Pause [C]Clear"
+	hint := "[←/→]Connections  [↑/↓]Scroll  [/]Filter  [Space]Actions"
 	if m.inspect.filtering {
 		hint = "[Type]Filter [Enter]Apply [Esc]Clear"
 	}

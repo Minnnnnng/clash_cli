@@ -215,14 +215,16 @@ type doctorResultsMsg struct {
 }
 
 type actionResultMsg struct {
-	toast         string
-	kind          toastKind
-	refreshFast   bool
-	reloadProxies bool
-	reloadProfile bool
-	reloadService bool
-	settingsSaved bool
-	coreRestarted bool
+	toast               string
+	kind                toastKind
+	refreshFast         bool
+	reloadProxies       bool
+	reloadProfile       bool
+	reloadService       bool
+	settingsSaved       bool
+	settingsSaveFailed  bool
+	coreRestartRequired bool
+	coreRestarted       bool
 }
 
 // Model implements tea.Model for the full interactive clashctl TUI.
@@ -545,9 +547,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case actionResultMsg:
 		var cmds []tea.Cmd
-		if msg.settingsSaved {
+		if msg.settingsSaveFailed {
+			m.settings.dirty = true
+		} else if msg.settingsSaved {
 			m.settings.dirty = false
-			if m.settings.needsRestart {
+			if msg.coreRestartRequired || m.settings.needsRestart {
 				m.settings.savedNeedsRestart = true
 				m.settings.needsRestart = false
 			}
@@ -647,9 +651,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m.switchTab(TabInspect)
 	case "5":
 		return m.switchTab(TabSettings)
-	case "tab", "right":
+	case "tab":
 		return m.switchTab((m.activeTab + 1) % tabCount)
-	case "shift+tab", "left":
+	case "shift+tab":
 		return m.switchTab((m.activeTab + tabCount - 1) % tabCount)
 	}
 
@@ -742,7 +746,7 @@ func (m Model) switchTab(target Tab) (Model, tea.Cmd) {
 	case TabProfiles:
 		return m, m.loadProfilesCmd()
 	case TabInspect:
-		if m.inspect.focus == paneRight && m.inspect.subView == inspectLogs && m.snap.CoreOnline {
+		if m.inspect.subView == inspectLogs && m.snap.CoreOnline {
 			return m, m.startLogStreamCmd()
 		}
 		return m, m.collectFastCmd()

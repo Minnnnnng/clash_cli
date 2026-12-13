@@ -94,9 +94,10 @@ func (m Model) handleProfilesKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	}
 
 	if m.profiles.focus == paneLeft {
+		totalLeft := m.profilesLeftItemCount()
 		switch msg.String() {
 		case "j", "down":
-			if m.profiles.cursor < len(m.profiles.items)-1 {
+			if m.profiles.cursor < totalLeft-1 {
 				m.profiles.cursor++
 			}
 		case "k", "up":
@@ -106,22 +107,28 @@ func (m Model) handleProfilesKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		case "g":
 			m.profiles.cursor = 0
 		case "G":
-			if len(m.profiles.items) > 0 {
-				m.profiles.cursor = len(m.profiles.items) - 1
+			if totalLeft > 0 {
+				m.profiles.cursor = totalLeft - 1
 			}
 		case "l", "right":
 			if len(m.profiles.items) > 0 {
 				m.profiles.focus = paneRight
 			}
-		case "enter":
-			if p, ok := m.selectedProfile(); ok {
-				m.setToast(fmt.Sprintf("Activating %q and reloading...", p.Name), toastInfo)
-				return m, m.useProfileCmd(p.Name)
+		case "enter", " ":
+			if m.profiles.cursor == len(m.profiles.items) {
+				m.openAddProfileModal()
+				return m, nil
+			}
+			if m.profiles.cursor == len(m.profiles.items)+1 {
+				m.setToast("Updating all remote subscriptions...", toastInfo)
+				return m, m.updateAllProfilesCmd()
+			}
+			if p, ok := m.cursorProfile(); ok {
+				m.openProfileActionMenu(p)
 			}
 		case "u":
 			if p, ok := m.selectedProfile(); ok {
-				m.setToast(fmt.Sprintf("Updating %q...", p.Name), toastInfo)
-				return m, m.updateProfileCmd(p.Name)
+				return m.updateProfileByName(p.Name)
 			}
 		case "U":
 			m.setToast("Updating all remote subscriptions...", toastInfo)
@@ -130,15 +137,7 @@ func (m Model) handleProfilesKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			m.openAddProfileModal()
 		case "x":
 			if p, ok := m.selectedProfile(); ok {
-				m.openConfirmModal(
-					"Delete Profile",
-					[]string{
-						fmt.Sprintf("Delete profile %q?", p.Name),
-						fmt.Sprintf("(File %s will be permanently removed)", p.File),
-					},
-					confirmDeleteProfile,
-					p.Name,
-				)
+				m.promptDeleteProfile(p.Name)
 			}
 		case "d":
 			m.profiles.diffFromLeft = true
@@ -148,12 +147,7 @@ func (m Model) handleProfilesKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			return m, m.createBackupCmd()
 		case "B":
 			if bName := m.selectedBackupName(); bName != "" {
-				m.openConfirmModal(
-					"Restore Backup",
-					[]string{fmt.Sprintf("Restore configuration from backup %q?", bName)},
-					confirmRestoreBackup,
-					bName,
-				)
+				m.promptRestoreBackup(bName)
 			} else {
 				m.setToast("No backup snapshots available", toastWarn)
 			}
@@ -165,7 +159,7 @@ func (m Model) handleProfilesKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// paneRight (L2 backup list & details)
+	// paneRight (backup list & details)
 	switch msg.String() {
 	case "h", "left", "esc":
 		m.profiles.focus = paneLeft
@@ -177,7 +171,13 @@ func (m Model) handleProfilesKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		if m.profiles.backupCursor > 0 {
 			m.profiles.backupCursor--
 		}
-	case "l", "right", "enter", "d":
+	case "l", "right", "enter", " ":
+		if bName := m.selectedBackupName(); bName != "" {
+			m.openBackupActionMenu(bName)
+		} else {
+			m.setToast("No backup snapshots available; press [b] to create", toastInfo)
+		}
+	case "d":
 		m.profiles.diffFromLeft = false
 		if bName := m.selectedBackupName(); bName != "" {
 			return m, m.openProfileDiffCmd(bName)
@@ -188,12 +188,7 @@ func (m Model) handleProfilesKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m, m.createBackupCmd()
 	case "B":
 		if bName := m.selectedBackupName(); bName != "" {
-			m.openConfirmModal(
-				"Restore Backup",
-				[]string{fmt.Sprintf("Restore configuration from backup %q?", bName)},
-				confirmRestoreBackup,
-				bName,
-			)
+			m.promptRestoreBackup(bName)
 		}
 	case "e":
 		return m, m.openMergeEditorCmd()
@@ -201,12 +196,113 @@ func (m Model) handleProfilesKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) profilesLeftItemCount() int {
+	return len(m.profiles.items) + 2 // + Add Profile, + Update All
+}
+
+func (m Model) cursorProfile() (profile.ProfileSummary, bool) {
+	if len(m.profiles.items) == 0 || m.profiles.cursor < 0 || m.profiles.cursor >= len(m.profiles.items) {
+		return profile.ProfileSummary{}, false
+	}
+	return m.profiles.items[m.profiles.cursor], true
+}
+
 func (m Model) selectedProfile() (profile.ProfileSummary, bool) {
+	if p, ok := m.cursorProfile(); ok {
+		return p, true
+	}
 	if len(m.profiles.items) == 0 {
 		return profile.ProfileSummary{}, false
 	}
-	idx := clamp(m.profiles.cursor, 0, len(m.profiles.items)-1)
-	return m.profiles.items[idx], true
+	for _, it := range m.profiles.items {
+		if it.IsCurrent {
+			return it, true
+		}
+	}
+	return m.profiles.items[0], true
+}
+
+func (m *Model) openProfileActionMenu(p profile.ProfileSummary) {
+	statusTag := p.Type
+	if p.IsCurrent {
+		statusTag += " · Active"
+	}
+	updateDisabled := p.Type != "remote"
+	updateHint := ""
+	if updateDisabled {
+		updateHint = "local"
+	}
+	m.openActionMenu(
+		fmt.Sprintf("%s %s (%s)", m.icons.Profiles, truncateVisual(p.Name, 22), statusTag),
+		"profile",
+		p.Name,
+		[]actionMenuItem{
+			{ID: "activate", Label: "Activate & Reload Profile", Key: "enter"},
+			{ID: "update", Label: "Update Subscription", Key: "u", Disabled: updateDisabled, Hint: updateHint},
+			{ID: "diff", Label: "Diff vs Latest Backup", Key: "d"},
+			{ID: "backup", Label: "Create Config Backup", Key: "b"},
+			{ID: "merge", Label: "Edit Merge.yaml ($EDITOR)", Key: "e"},
+			{ID: "delete", Label: "Delete Profile", Key: "x", Danger: true},
+		},
+	)
+}
+
+func (m *Model) openBackupActionMenu(bName string) {
+	m.openActionMenu(
+		fmt.Sprintf("%s Backup: %s", m.icons.Backup, truncateVisual(bName, 24)),
+		"backup",
+		bName,
+		[]actionMenuItem{
+			{ID: "diff", Label: "View Diff vs Current", Key: "d"},
+			{ID: "restore", Label: "Restore This Backup", Key: "B", Danger: true},
+			{ID: "backup", Label: "Create New Backup", Key: "b"},
+		},
+	)
+}
+
+func (m Model) activateProfileByName(name string) (Model, tea.Cmd) {
+	if name == "" {
+		return m, nil
+	}
+	m.setToast(fmt.Sprintf("Activating %q and reloading...", name), toastInfo)
+	return m, m.useProfileCmd(name)
+}
+
+func (m Model) updateProfileByName(name string) (Model, tea.Cmd) {
+	if name == "" {
+		return m, nil
+	}
+	m.setToast(fmt.Sprintf("Updating %q...", name), toastInfo)
+	return m, m.updateProfileCmd(name)
+}
+
+func (m *Model) promptDeleteProfile(name string) {
+	for _, it := range m.profiles.items {
+		if it.Name == name {
+			m.openConfirmModal(
+				"Delete Profile",
+				[]string{
+					fmt.Sprintf("Delete profile %q?", it.Name),
+					fmt.Sprintf("(File %s will be permanently removed)", it.File),
+				},
+				confirmDeleteProfile,
+				it.Name,
+			)
+			return
+		}
+	}
+}
+
+func (m *Model) promptRestoreBackup(bName string) {
+	if bName == "" {
+		return
+	}
+	m.openConfirmModal(
+		"Restore Backup",
+		[]string{fmt.Sprintf("Restore configuration from backup %q?", bName)},
+		confirmRestoreBackup,
+		bName,
+	)
 }
 
 func (m Model) selectedBackupName() string {
@@ -264,7 +360,7 @@ func (m Model) handleProfilesLoaded(msg profilesLoadedMsg) (Model, tea.Cmd) {
 	m.profiles.options = msg.options
 	m.profiles.currentName = msg.currentName
 	m.profiles.backups = msg.backups
-	m.profiles.cursor = clamp(m.profiles.cursor, 0, max(len(msg.items)-1, 0))
+	m.profiles.cursor = clamp(m.profiles.cursor, 0, max(m.profilesLeftItemCount()-1, 0))
 	m.profiles.backupCursor = clamp(m.profiles.backupCursor, 0, max(len(msg.backups)-1, 0))
 	return m, nil
 }
@@ -445,11 +541,15 @@ func (m Model) restoreBackupCmd(backupName string) tea.Cmd {
 }
 
 func (m Model) openProfileDiffCmd(backupName string) tea.Cmd {
-	paths := m.deps.Paths
 	var profName string
 	if p, ok := m.selectedProfile(); ok {
 		profName = p.Name
 	}
+	return m.openProfileDiffForNameCmd(profName, backupName)
+}
+
+func (m Model) openProfileDiffForNameCmd(profName, backupName string) tea.Cmd {
+	paths := m.deps.Paths
 	return func() tea.Msg {
 		res, err := profile.DiffProfile(paths, profName, backupName)
 		return profileDiffLoadedMsg{backupName: backupName, diff: res, err: err}
@@ -588,69 +688,119 @@ func (m Model) renderProfiles(width, height int) string {
 }
 
 func (m Model) renderProfilesLeftPane(width, height int, focused bool) string {
-	title := fmt.Sprintf("%s L1 Profiles (%d)", m.icons.Profiles, len(m.profiles.items))
+	title := fmt.Sprintf("%s Profiles (%d)", m.icons.Profiles, len(m.profiles.items))
 	innerW := max(width-4, 16)
 	var lines []string
-	if len(m.profiles.items) == 0 {
-		lines = append(lines, m.theme.Dim.Render("  No profiles; press [a] to add"))
+	bodyAvail := max(height-5, 3)
+
+	// Build each logical entry (profiles take 3 lines; bottom 2 action rows take 1 line each).
+	type entryBlock struct {
+		rows []string
+	}
+	blocks := make([]entryBlock, 0, m.profilesLeftItemCount())
+	for i, it := range m.profiles.items {
+		cur := "  "
+		if i == m.profiles.cursor {
+			cur = "▸ "
+		}
+		activeDot := m.theme.Dim.Render("○")
+		if it.IsCurrent {
+			activeDot = m.theme.Green.Render("●")
+		}
+		typeIcon := m.icons.Local
+		if it.Type == "remote" {
+			typeIcon = m.icons.Remote
+		}
+		typeTag := "[" + it.Type + "]"
+		nameW := max(innerW-len(typeTag)-9, 6)
+		l1 := fmt.Sprintf("%s%s %s %s %s", cur, activeDot, typeIcon, padRightVisual(truncateVisual(it.Name, nameW), nameW), m.theme.Dim.Render(typeTag))
+		if i == m.profiles.cursor {
+			l1 = m.theme.Title.Render(l1)
+		}
+		age := relativeTime(it.Updated)
+		l2 := m.theme.Dim.Render(fmt.Sprintf("      %d nodes · %s", it.Nodes, age))
+		l3 := ""
+		if it.Extra.Total > 0 {
+			used := it.Extra.Upload + it.Extra.Download
+			pct := float64(used) / float64(it.Extra.Total) * 100
+			if pct > 100 {
+				pct = 100
+			}
+			barW := clamp(innerW-15, 6, 12)
+			bar := renderQuotaBar(used, it.Extra.Total, barW, m.theme)
+			l3 = fmt.Sprintf("      %s %5.1f%%", bar, pct)
+		}
+		blocks = append(blocks, entryBlock{rows: []string{l1, l2, l3}})
+	}
+
+	addIdx := len(m.profiles.items)
+	addMark := "  "
+	if m.profiles.cursor == addIdx {
+		addMark = "▸ "
+	}
+	addRow := addMark + "+ Add Subscription / Local Profile"
+	if m.profiles.cursor == addIdx {
+		addRow = m.theme.Title.Render(addRow)
 	} else {
-		vis := max((height-5)/3, 1)
-		start, end := scrollWindow(m.profiles.cursor, len(m.profiles.items), vis)
-		for i := start; i < end; i++ {
-			it := m.profiles.items[i]
-			cur := "  "
-			if i == m.profiles.cursor {
-				cur = "▸ "
-			}
-			activeDot := m.theme.Dim.Render("○")
-			if it.IsCurrent {
-				activeDot = m.theme.Green.Render("●")
-			}
-			typeIcon := m.icons.Local
-			if it.Type == "remote" {
-				typeIcon = m.icons.Remote
-			}
-			typeTag := "[" + it.Type + "]"
-			nameW := max(innerW-len(typeTag)-9, 6)
-			l1 := fmt.Sprintf("%s%s %s %s %s", cur, activeDot, typeIcon, padRightVisual(truncateVisual(it.Name, nameW), nameW), m.theme.Dim.Render(typeTag))
-			if i == m.profiles.cursor {
-				l1 = m.theme.Title.Render(l1)
-			}
+		addRow = m.theme.Cyan.Render(addRow)
+	}
+	blocks = append(blocks, entryBlock{rows: []string{addRow}})
 
-			age := relativeTime(it.Updated)
-			l2 := m.theme.Dim.Render(fmt.Sprintf("      %d nodes · %s", it.Nodes, age))
-			lines = append(lines, l1, l2)
+	updIdx := len(m.profiles.items) + 1
+	updMark := "  "
+	if m.profiles.cursor == updIdx {
+		updMark = "▸ "
+	}
+	updRow := updMark + "↻ Update All Remote Subscriptions"
+	if m.profiles.cursor == updIdx {
+		updRow = m.theme.Title.Render(updRow)
+	} else {
+		updRow = m.theme.Cyan.Render(updRow)
+	}
+	blocks = append(blocks, entryBlock{rows: []string{updRow}})
 
-			if it.Extra.Total > 0 {
-				used := it.Extra.Upload + it.Extra.Download
-				pct := float64(used) / float64(it.Extra.Total) * 100
-				if pct > 100 {
-					pct = 100
-				}
-				barW := clamp(innerW-15, 6, 12)
-				bar := renderQuotaBar(used, it.Extra.Total, barW, m.theme)
-				lines = append(lines, fmt.Sprintf("      %s %5.1f%%", bar, pct))
-			} else {
-				lines = append(lines, "")
+	// Compute visible window of blocks centered around cursor while keeping row count <= bodyAvail.
+	if len(blocks) > 0 {
+		cur := clamp(m.profiles.cursor, 0, len(blocks)-1)
+		start, end := cur, cur+1
+		usedRows := len(blocks[cur].rows)
+		for {
+			expanded := false
+			if start > 0 && usedRows+len(blocks[start-1].rows) <= bodyAvail {
+				start--
+				usedRows += len(blocks[start].rows)
+				expanded = true
+			}
+			if end < len(blocks) && usedRows+len(blocks[end].rows) <= bodyAvail {
+				usedRows += len(blocks[end].rows)
+				end++
+				expanded = true
+			}
+			if !expanded {
+				break
 			}
 		}
+		for i := start; i < end; i++ {
+			lines = append(lines, blocks[i].rows...)
+		}
 	}
-	lines = appendCardHints(lines, innerW, height, "[Enter]Use [u/U]Update [a]Add [x]Del [d]Diff [e]Edit", m.theme)
+
+	lines = appendCardHints(lines, innerW, height, "[↑/↓]Select  [Enter]Actions  [→]Backups", m.theme)
 	return renderPane(title, lines, width, height, focused, m.theme)
 }
 
 func (m Model) renderProfilesRightPane(width, height int, focused bool) string {
 	p, ok := m.selectedProfile()
 	if !ok {
-		return renderPane(m.icons.Profiles+" L2 Profile Details", []string{"  Press [a] to add a remote or local profile"}, width, height, focused, m.theme)
+		return renderPane(m.icons.Profiles+" Profile Details", []string{"  Select '+ Add Subscription' or press [a] to add a profile"}, width, height, focused, m.theme)
 	}
 	activeTag := ""
 	if p.IsCurrent {
 		activeTag = " (Active)"
 	}
-	title := fmt.Sprintf("%s L2 Profile Details: %s%s", m.icons.Profiles, truncateVisual(p.Name, 18), activeTag)
+	title := fmt.Sprintf("%s Profile Details: %s%s", m.icons.Profiles, truncateVisual(p.Name, 18), activeTag)
 	if width <= 80 {
-		title += " [h]Back"
+		title += " [←/Esc]Back"
 	}
 
 	innerW := max(width-4, 24)
@@ -699,7 +849,7 @@ func (m Model) renderProfilesRightPane(width, height int, focused bool) string {
 	lines = append(lines,
 		truncateVisual(enhLine, innerW),
 		m.theme.Dim.Render(strings.Repeat("─", innerW)),
-		m.theme.Bold.Render(fmt.Sprintf("%s Backups (j/k select, l diff, B restore):", m.icons.Backup)),
+		m.theme.Bold.Render(fmt.Sprintf("%s Backups (Enter for actions):", m.icons.Backup)),
 	)
 
 	if len(m.profiles.backups) == 0 {
@@ -721,7 +871,7 @@ func (m Model) renderProfilesRightPane(width, height int, focused bool) string {
 		}
 	}
 
-	lines = appendCardHints(lines, max(width-4, 20), height, "[h]Back [j/k]Select [l/Enter]Diff [b]Backup [B]Restore [e]Merge", m.theme)
+	lines = appendCardHints(lines, max(width-4, 20), height, "[←/Esc]Profiles  [↑/↓]Backup  [Enter]Actions", m.theme)
 	return renderPane(title, lines, width, height, focused, m.theme)
 }
 

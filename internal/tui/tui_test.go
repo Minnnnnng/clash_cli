@@ -505,6 +505,10 @@ func sendKey(m Model, s string) (Model, tea.Cmd) {
 		msg = tea.KeyMsg{Type: tea.KeyLeft}
 	case "right":
 		msg = tea.KeyMsg{Type: tea.KeyRight}
+	case "up":
+		msg = tea.KeyMsg{Type: tea.KeyUp}
+	case "down":
+		msg = tea.KeyMsg{Type: tea.KeyDown}
 	default:
 		msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
 	}
@@ -587,34 +591,24 @@ func TestTabSwitchingAndVimHierarchyNavigation(t *testing.T) {
 		t.Fatalf("expected shift+tab to return to TabOverview, got %v", m.activeTab)
 	}
 
-	// Left/Right arrow keys switch tabs and menu shows 3 full names around active tab.
-	m, _ = sendKey(m, "right")
-	if m.activeTab != TabProxies {
-		t.Fatalf("expected right arrow to switch to TabProxies, got %v", m.activeTab)
+	// Wide tab bar displays all 5 numbered tabs; Left/Right arrows stay within the current page.
+	barWide := m.renderTabBar(100, false)
+	for _, want := range []string{"1 ", "Overview", "2 ", "Proxies", "3 ", "Profiles", "4 ", "Inspect", "5 ", "Settings"} {
+		if !strings.Contains(barWide, want) {
+			t.Fatalf("expected wide tab bar to contain %q, got %q", want, barWide)
+		}
 	}
 	m, _ = sendKey(m, "right")
-	if m.activeTab != TabProfiles {
-		t.Fatalf("expected right arrow to switch to TabProfiles, got %v", m.activeTab)
+	if m.activeTab != TabOverview {
+		t.Fatalf("expected right arrow NOT to switch top-level tabs, got %v", m.activeTab)
 	}
-	barMid := m.renderTabBar(100, false)
-	if strings.Contains(barMid, "Overview") || !strings.Contains(barMid, "Proxies") ||
-		!strings.Contains(barMid, "Profiles") || !strings.Contains(barMid, "Inspect") ||
-		strings.Contains(barMid, "Settings") {
-		t.Fatalf("expected tabs 2,3,4 full names when tab 3 active, got %q", barMid)
-	}
-	m, _ = sendKey(m, "left")
 	m, _ = sendKey(m, "left")
 	if m.activeTab != TabOverview {
-		t.Fatalf("expected left arrows to return to TabOverview, got %v", m.activeTab)
+		t.Fatalf("expected left arrow NOT to switch top-level tabs, got %v", m.activeTab)
 	}
-	barStart := m.renderTabBar(100, false)
-	if strings.Contains(barStart, "1:") || strings.Contains(barStart, "2:") || strings.Contains(barStart, "4:") {
-		t.Fatalf("expected no tab numbers in tab bar, got %q", barStart)
-	}
-	if !strings.Contains(barStart, "Overview") || !strings.Contains(barStart, "Proxies") ||
-		!strings.Contains(barStart, "Profiles") || strings.Contains(barStart, "Inspect") ||
-		strings.Contains(barStart, "Settings") {
-		t.Fatalf("expected tabs 1,2,3 full names when tab 1 active, got %q", barStart)
+	barNarrow := m.renderTabBar(60, true)
+	if strings.Contains(barNarrow, "1 ") || !strings.Contains(barNarrow, "Overview") || !strings.Contains(barNarrow, "Proxies") || !strings.Contains(barNarrow, "Profiles") || strings.Contains(barNarrow, "Settings") {
+		t.Fatalf("expected narrow tab bar to show 3 unnumbered full names, got %q", barNarrow)
 	}
 
 	// Overview -> 'l' must NOT enter Doctor; 'd' is the unique shortcut to enter Doctor.
@@ -674,11 +668,20 @@ func TestGlobalHotkeysAndTunVerification(t *testing.T) {
 		t.Fatalf("expected TUN enabled")
 	}
 
-	// Restart core via Ctrl+R requires confirmation.
+	// Restart core via Ctrl+R requires confirmation; ←/→ switches Confirm/Cancel focus.
 	m, _ = sendKey(m, "ctrl+r")
-	if m.modal.kind != modalConfirm || m.modal.action != confirmRestartCore {
-		t.Fatalf("expected confirmRestartCore modal")
+	if m.modal.kind != modalConfirm || m.modal.action != confirmRestartCore || m.modal.confirmFocus != 0 {
+		t.Fatalf("expected confirmRestartCore modal focused on Confirm")
 	}
+	m, _ = sendKey(m, "right")
+	if m.modal.confirmFocus != 1 {
+		t.Fatalf("expected right arrow to move confirmFocus to Cancel")
+	}
+	m, _ = sendKey(m, "enter")
+	if m.modal.kind != modalNone || coreMgr.restarted != 0 {
+		t.Fatalf("expected Enter on Cancel to dismiss without restarting")
+	}
+	m, _ = sendKey(m, "ctrl+r")
 	m, cmd = sendKey(m, "y")
 	m = applyCmdResult(m, cmd())
 	if coreMgr.restarted != 1 {
@@ -709,11 +712,17 @@ func TestProxiesSearchSwitchAndConcurrentTest(t *testing.T) {
 		t.Fatalf("expected 2 groups (Proxy + Auto-Best), got %d", len(m.proxies.groups))
 	}
 
-	// Enter L2 nodes list via l.
-	m, _ = sendKey(m, "l")
+	// Enter nodes list via right arrow (or l).
+	m, _ = sendKey(m, "right")
 	if m.proxies.focus != paneRight {
-		t.Fatalf("expected paneRight")
+		t.Fatalf("expected paneRight via right arrow")
 	}
+	// Space opens proxy Action Menu; Esc closes it.
+	m, _ = sendKey(m, " ")
+	if m.modal.kind != modalActionMenu || m.modal.menuCtx != "proxy" {
+		t.Fatalf("expected proxy modalActionMenu, got kind=%v ctx=%q", m.modal.kind, m.modal.menuCtx)
+	}
+	m, _ = sendKey(m, "esc")
 
 	// Search /SG and select SG-02; verify cursor renders '_' without '[]' and right pane has no title header.
 	m, _ = sendKey(m, "/")
@@ -760,10 +769,13 @@ func TestProxiesSearchSwitchAndConcurrentTest(t *testing.T) {
 		t.Fatalf("expected 3 tested nodes, got %d", mdl.proxies.testDone)
 	}
 
-	// Auto-Best (URLTest) blocks manual switching.
-	mdl, _ = sendKey(mdl, "h")
+	// Auto-Best (URLTest) blocks manual switching; left arrow returns to groups pane.
+	mdl, _ = sendKey(mdl, "left")
+	if mdl.proxies.focus != paneLeft {
+		t.Fatalf("expected left arrow to return to paneLeft")
+	}
 	mdl, _ = sendKey(mdl, "j")
-	mdl, _ = sendKey(mdl, "l")
+	mdl, _ = sendKey(mdl, "right")
 	mdl, _ = sendKey(mdl, "enter")
 	if !strings.Contains(mdl.toast.text, "automatic") {
 		t.Fatalf("expected read-only warning on URLTest group, got %q", mdl.toast.text)
@@ -775,12 +787,36 @@ func TestProfilesAddBackupDiffAndDelete(t *testing.T) {
 	m, cmd := m.switchTab(TabProfiles)
 	m = applyCmdResult(m, cmd())
 
-	// Create backup via b.
+	// Pressing Enter on a profile opens Profile Action Menu with Activate first; Enter again activates.
+	m, _ = sendKey(m, "enter")
+	if m.modal.kind != modalActionMenu || m.modal.menuCtx != "profile" {
+		t.Fatalf("expected profile modalActionMenu, got kind=%v ctx=%q", m.modal.kind, m.modal.menuCtx)
+	}
+	m, cmd = sendKey(m, "enter")
+	m = applyCmdResult(m, cmd())
+	if profMgr.usedName != "main" {
+		t.Fatalf("expected double-Enter to activate 'main', got %q", profMgr.usedName)
+	}
+
+	// Create backup via b accelerator and reload profiles/backups list.
 	m, cmd = sendKey(m, "b")
 	m = applyCmdResult(m, cmd())
 	if !strings.Contains(m.toast.text, "Backup created") {
 		t.Fatalf("expected backup toast, got %q", m.toast.text)
 	}
+	m = applyCmdResult(m, m.loadProfilesCmd()())
+
+	// Right arrow enters backups pane; Enter opens Backup Action Menu.
+	m, _ = sendKey(m, "right")
+	if m.profiles.focus != paneRight {
+		t.Fatalf("expected right arrow to focus backups pane")
+	}
+	m, _ = sendKey(m, "enter")
+	if m.modal.kind != modalActionMenu || m.modal.menuCtx != "backup" {
+		t.Fatalf("expected backup modalActionMenu, got kind=%v ctx=%q", m.modal.kind, m.modal.menuCtx)
+	}
+	m, _ = sendKey(m, "esc")
+	m, _ = sendKey(m, "left")
 
 	// Open Diff via d.
 	m, cmd = sendKey(m, "d")
@@ -788,15 +824,22 @@ func TestProfilesAddBackupDiffAndDelete(t *testing.T) {
 	if !m.profiles.inDiff {
 		t.Fatalf("expected inDiff=true")
 	}
-	m, _ = sendKey(m, "h")
+	m, _ = sendKey(m, "left")
 	if m.profiles.inDiff {
-		t.Fatalf("expected h to exit diff")
+		t.Fatalf("expected left arrow to exit diff")
 	}
 
-	// Add profile modal.
-	m, _ = sendKey(m, "a")
+	// Bottom action rows: "+ Add Subscription / Local Profile" and "Update All".
+	m, _ = sendKey(m, "G") // Update All row
+	m, cmd = sendKey(m, "enter")
+	m = applyCmdResult(m, cmd())
+	if profMgr.updateAll != 1 {
+		t.Fatalf("expected UpdateAll called from bottom action row, got %d", profMgr.updateAll)
+	}
+	m, _ = sendKey(m, "up") // + Add Profile row
+	m, _ = sendKey(m, "enter")
 	if m.modal.kind != modalAddProfile {
-		t.Fatalf("expected modalAddProfile")
+		t.Fatalf("expected modalAddProfile from + Add action row")
 	}
 	m = typeString(m, "new-sub")
 	m, _ = sendKey(m, "tab")
@@ -807,7 +850,8 @@ func TestProfilesAddBackupDiffAndDelete(t *testing.T) {
 		t.Fatalf("expected added profile new-sub, got %q", profMgr.addedName)
 	}
 
-	// Update profile via u.
+	// Return cursor to profile 0 and update via u.
+	m, _ = sendKey(m, "g")
 	m, cmd = sendKey(m, "u")
 	m = applyCmdResult(m, cmd())
 	if profMgr.updated == "" {
@@ -833,32 +877,39 @@ func TestInspectConnectionsAndOnDemandLogs(t *testing.T) {
 		m = applyCmdResult(m, cmd())
 	}
 
-	// Enter Connections L2 -> verify Overview-consistent columns, index numbering, search bar, and ID in detail -> open detail modal -> kill selected connection.
-	m, _ = sendKey(m, "l")
+	// TabInspect starts directly in Connections view (no left menu barrier).
 	connsView := m.View()
-	for _, want := range []string{"Search: /", "Endpoint", "Node", "▲ Up Rate", "▼ Down Rate", "ID: c1-github"} {
+	for _, want := range []string{"Connections (2)", "Logs (IDLE)", "Search: /", "Endpoint", "Node", "▲ Up Rate", "▼ Down Rate", "ID: c1-github"} {
 		if !strings.Contains(connsView, want) {
 			t.Fatalf("expected %q in Inspect Connections view:\n%s", want, connsView)
 		}
 	}
-	m, _ = sendKey(m, "l")
-	if m.modal.kind != modalConnDetail {
-		t.Fatalf("expected modalConnDetail")
+
+	// Space opens Connections Action Menu; Esc closes.
+	m, _ = sendKey(m, " ")
+	if m.modal.kind != modalActionMenu || m.modal.menuCtx != "inspect_conns" {
+		t.Fatalf("expected inspect_conns modalActionMenu")
 	}
-	m, cmd = sendKey(m, "x")
+	m, _ = sendKey(m, "esc")
+
+	// Enter opens detail modal; left arrow focuses Close button and Enter kills connection.
+	m, _ = sendKey(m, "enter")
+	if m.modal.kind != modalConnDetail || m.modal.connBtnFocus != 1 {
+		t.Fatalf("expected modalConnDetail defaulting to Back button")
+	}
+	m, _ = sendKey(m, "left")
+	m, cmd = sendKey(m, "enter")
 	m = applyCmdResult(m, cmd())
 	if len(client.killedIDs) != 1 {
 		t.Fatalf("expected 1 killed connection, got %d", len(client.killedIDs))
 	}
 
-	// Return to L1, switch to Logs, enter L2 -> verify on-demand log stream starts and cancels when leaving.
-	m, _ = sendKey(m, "h")
-	m, _ = sendKey(m, "j")
-	m, cmd = sendKey(m, "l")
+	// Right arrow switches straight to Logs and auto-starts on-demand log stream.
+	m, cmd = sendKey(m, "right")
 	started := cmd()
 	m = applyCmdResult(m, started)
-	if m.inspect.logCh == nil {
-		t.Fatalf("expected active logCh when inside Logs")
+	if m.inspect.subView != inspectLogs || m.inspect.logCh == nil {
+		t.Fatalf("expected inspectLogs with active logCh on right arrow")
 	}
 	client.mu.Lock()
 	logCtx := client.logCtx
@@ -867,8 +918,18 @@ func TestInspectConnectionsAndOnDemandLogs(t *testing.T) {
 		t.Fatalf("expected log stream context")
 	}
 
-	// Switching away to Tab 1 via right arrow must cancel log stream context.
-	m, _ = sendKey(m, "right")
+	// Space opens Logs Action Menu; p pauses stream.
+	m, _ = sendKey(m, " ")
+	if m.modal.kind != modalActionMenu || m.modal.menuCtx != "inspect_logs" {
+		t.Fatalf("expected inspect_logs modalActionMenu")
+	}
+	m, _ = sendKey(m, "p")
+	if !m.inspect.paused {
+		t.Fatalf("expected paused=true after 'p' inside log action menu")
+	}
+
+	// Switching away via Tab cancels log stream context.
+	m, _ = sendKey(m, "tab")
 	select {
 	case <-logCtx.Done():
 	case <-time.After(time.Second):
@@ -877,15 +938,15 @@ func TestInspectConnectionsAndOnDemandLogs(t *testing.T) {
 }
 
 func TestSettingsEditValidateSaveAndService(t *testing.T) {
-	m, _, _, _, svcMgr, _ := newTestModel(t)
+	m, _, _, coreMgr, svcMgr, _ := newTestModel(t)
 	m, cmd := m.switchTab(TabSettings)
 	if cmd != nil {
 		m = applyCmdResult(m, cmd())
 	}
 
-	// Enter Core L2 -> edit mixed_port -> invalid rejected, valid accepted.
-	m, _ = sendKey(m, "l")
-	m, _ = sendKey(m, "l")
+	// Enter Core pane via right arrow -> edit mixed_port -> invalid rejected, valid auto-saved immediately.
+	m, _ = sendKey(m, "right")
+	m, _ = sendKey(m, "enter")
 	if m.modal.kind != modalTextEdit {
 		t.Fatalf("expected modalTextEdit for mixed_port")
 	}
@@ -895,61 +956,69 @@ func TestSettingsEditValidateSaveAndService(t *testing.T) {
 		t.Fatalf("expected invalid port 99999 to be rejected")
 	}
 
-	m, _ = sendKey(m, "l")
-	m.modal.editInput.SetValue("7899")
 	m, _ = sendKey(m, "enter")
-	if m.settings.working.Core.MixedPort != 7899 || !m.settings.dirty || !m.settings.needsRestart {
-		t.Fatalf("expected port=7899, dirty=true, needsRestart=true")
-	}
-
-	// Quitting with unsaved settings triggers confirmation.
-	m, _ = sendKey(m, "q")
-	if m.modal.kind != modalConfirm || m.modal.action != confirmQuitUnsaved {
-		t.Fatalf("expected confirmQuitUnsaved modal")
-	}
-	m, _ = sendKey(m, "n")
-
-	// Save via Ctrl+S writes config.yaml atomically.
-	m, cmd = sendKey(m, "ctrl+s")
+	m.modal.editInput.SetValue("7899")
+	m, cmd = sendKey(m, "enter")
 	m = applyCmdResult(m, cmd())
-	if m.settings.dirty || !m.settings.savedNeedsRestart {
-		t.Fatalf("expected dirty=false and savedNeedsRestart=true after save")
+	if m.settings.working.Core.MixedPort != 7899 || m.settings.dirty || !m.settings.savedNeedsRestart {
+		t.Fatalf("expected auto-saved port=7899, dirty=false, savedNeedsRestart=true (dirty=%v savedNeedsRestart=%v)",
+			m.settings.dirty, m.settings.savedNeedsRestart)
 	}
 	saved, err := config.LoadConfigWithPaths(m.deps.Paths.ConfigFile, m.deps.Paths)
 	if err != nil || saved.Core.MixedPort != 7899 {
-		t.Fatalf("expected persisted mixed_port=7899, got %+v (err=%v)", saved, err)
+		t.Fatalf("expected persisted mixed_port=7899 without Ctrl+S, got %+v (err=%v)", saved, err)
 	}
 
-	// Navigate to Proxy -> open bypass L3 list editor -> add entry -> return.
-	m, _ = sendKey(m, "h")
-	m, _ = sendKey(m, "j")
-	m, _ = sendKey(m, "l")
-	m, _ = sendKey(m, "j")
-	m, _ = sendKey(m, "j")
-	m, _ = sendKey(m, "j")
-	m, _ = sendKey(m, "l")
+	// Core action row 7 ("Rebuild & Restart Core") opens confirmation and restarts core.
+	for i := 0; i < 7; i++ {
+		m, _ = sendKey(m, "down")
+	}
+	m, _ = sendKey(m, "enter")
+	if m.modal.kind != modalConfirm || m.modal.action != confirmRestartCore {
+		t.Fatalf("expected confirmRestartCore modal from Core action row")
+	}
+	m, cmd = sendKey(m, "enter")
+	m = applyCmdResult(m, cmd())
+	if coreMgr.restarted != 1 || m.settings.savedNeedsRestart {
+		t.Fatalf("expected core restarted and savedNeedsRestart cleared")
+	}
+
+	// Navigate to Proxy -> open bypass list editor -> add entry -> auto-saves.
+	m, _ = sendKey(m, "left")
+	m, _ = sendKey(m, "down")
+	m, _ = sendKey(m, "right")
+	m, _ = sendKey(m, "down")
+	m, _ = sendKey(m, "down")
+	m, _ = sendKey(m, "down")
+	m, _ = sendKey(m, "enter")
 	if m.modal.kind != modalListEditor || m.modal.listFieldID != "proxy.bypass" {
 		t.Fatalf("expected modalListEditor for proxy.bypass")
 	}
 	beforeLen := len(m.settings.working.Proxy.Bypass)
 	m, _ = sendKey(m, "a")
 	m = typeString(m, "100.64.0.0/10")
-	m, _ = sendKey(m, "enter")
-	m, _ = sendKey(m, "h")
+	m, cmd = sendKey(m, "enter")
+	m = applyCmdResult(m, cmd())
+	m, cmd = sendKey(m, "esc")
+	if cmd != nil {
+		m = applyCmdResult(m, cmd())
+	}
 	if len(m.settings.working.Proxy.Bypass) != beforeLen+1 {
 		t.Fatalf("expected bypass entry added")
 	}
 
-	// Navigate to Service -> enable via E.
-	m, _ = sendKey(m, "h")
-	m, _ = sendKey(m, "j")
-	m, _ = sendKey(m, "j")
-	m, _ = sendKey(m, "j")
-	m, _ = sendKey(m, "l")
-	m, cmd = sendKey(m, "E")
+	// Navigate to Service -> select "[ ✓ Install & Enable Service ]" row (index 2) and press Enter.
+	m, _ = sendKey(m, "left")
+	m, _ = sendKey(m, "down")
+	m, _ = sendKey(m, "down")
+	m, _ = sendKey(m, "down")
+	m, _ = sendKey(m, "right")
+	m, _ = sendKey(m, "down")
+	m, _ = sendKey(m, "down")
+	m, cmd = sendKey(m, "enter")
 	m = applyCmdResult(m, cmd())
 	if svcMgr.enabled != 1 {
-		t.Fatalf("expected service Enable called once, got %d", svcMgr.enabled)
+		t.Fatalf("expected service Enable called once via action row Enter, got %d", svcMgr.enabled)
 	}
 }
 
@@ -1281,7 +1350,7 @@ func TestOverviewThreeRowLayoutAndDynamicConnections(t *testing.T) {
 	}
 	lines := strings.Split(view, "\n")
 	lastLine := lines[len(lines)-1]
-	if !strings.Contains(lastLine, "[?]Help") || !strings.Contains(lastLine, "[1-5/←/→/Tab]Tabs") ||
+	if !strings.Contains(lastLine, "[?]Help") || !strings.Contains(lastLine, "[1-5/Tab]Tabs") ||
 		strings.Contains(lastLine, "[d]Doctor") || strings.Contains(lastLine, "[r]Probe") {
 		t.Fatalf("expected bottom footer to show only global shortcuts and [?]Help, got %q", lastLine)
 	}
@@ -1298,7 +1367,7 @@ func TestOverviewThreeRowLayoutAndDynamicConnections(t *testing.T) {
 	}
 	m, _ = sendKey(m, "h")
 
-	m, _ = sendKey(m, "left") // TabSettings
+	m, _ = sendKey(m, "5") // TabSettings
 	for _, k := range []string{"p", "m", "d", "t"} {
 		var c tea.Cmd
 		m, c = sendKey(m, k)
@@ -1309,7 +1378,7 @@ func TestOverviewThreeRowLayoutAndDynamicConnections(t *testing.T) {
 	if m.overview.inDoctor {
 		t.Fatalf("expected 'd' on TabSettings not to enter Doctor")
 	}
-	m, _ = sendKey(m, "right")
+	m, _ = sendKey(m, "1")
 	m.activeTab = TabOverview
 
 	// Verify 3-row traffic chart height inside Row 2.
@@ -1371,8 +1440,9 @@ func TestSettingsUIThemeSwitchingAndPersistence(t *testing.T) {
 	m, _ = sendKey(m, "k")
 	m, _ = sendKey(m, "l")
 
-	// Cycle to catppuccin.
-	m, _ = sendKey(m, " ")
+	// Cycle to catppuccin (auto-saves immediately).
+	m, cmd = sendKey(m, " ")
+	m = applyCmdResult(m, cmd())
 	if m.theme.Name != ThemeCatppuccin || m.settings.working.UI.Theme != ThemeCatppuccin {
 		t.Fatalf("expected theme %q, got theme=%q cfg=%q", ThemeCatppuccin, m.theme.Name, m.settings.working.UI.Theme)
 	}
@@ -1380,21 +1450,32 @@ func TestSettingsUIThemeSwitchingAndPersistence(t *testing.T) {
 		t.Fatalf("changing UI theme must not require core restart")
 	}
 
-	// Cycle to one-dark, then save with Ctrl+S.
-	m, _ = sendKey(m, "enter")
+	// Cycle to one-dark (auto-saves without Ctrl+S).
+	m, cmd = sendKey(m, "enter")
+	m = applyCmdResult(m, cmd())
 	if m.theme.Name != ThemeOneDark || m.settings.working.UI.Theme != ThemeOneDark {
 		t.Fatalf("expected theme %q, got theme=%q cfg=%q", ThemeOneDark, m.theme.Name, m.settings.working.UI.Theme)
 	}
-	m, saveCmd := sendKey(m, "ctrl+s")
-	m = applyCmdResult(m, saveCmd())
 
 	saved, err := config.LoadConfigWithPaths(m.deps.Paths.ConfigFile, m.deps.Paths)
 	if err != nil || saved.UI.Theme != ThemeOneDark {
-		t.Fatalf("expected persisted ui.theme=%q, got %+v (err=%v)", ThemeOneDark, saved, err)
+		t.Fatalf("expected auto-persisted ui.theme=%q, got %+v (err=%v)", ThemeOneDark, saved, err)
 	}
 
-	// Reset via 'u' restores tokyo-night.
+	// Bare 'u' must NOT silently reset UI theme.
 	m, _ = sendKey(m, "u")
+	if m.theme.Name != ThemeOneDark {
+		t.Fatalf("expected bare 'u' not to reset UI theme, got %q", m.theme.Name)
+	}
+
+	// Selecting Reset action row + confirming restores tokyo-night and auto-saves.
+	m, _ = sendKey(m, "down")
+	m, _ = sendKey(m, "enter")
+	if m.modal.kind != modalConfirm || m.modal.action != confirmResetSettings {
+		t.Fatalf("expected confirmResetSettings modal")
+	}
+	m, cmd = sendKey(m, "enter")
+	m = applyCmdResult(m, cmd())
 	if m.theme.Name != ThemeTokyoNight || m.settings.working.UI.Theme != ThemeTokyoNight {
 		t.Fatalf("expected reset to %q, got theme=%q cfg=%q", ThemeTokyoNight, m.theme.Name, m.settings.working.UI.Theme)
 	}
@@ -1429,9 +1510,16 @@ func TestSettingsUpdatesCheckMihomoAndGeoData(t *testing.T) {
 		t.Fatalf("unexpected mihomo check result: latest=%q source=%q", m.settings.mihomoLatest, m.settings.mihomoSource)
 	}
 	view := m.View()
-	if !strings.Contains(view, "Update available") || !strings.Contains(view, "brew upgrade mihomo") {
-		t.Fatalf("expected update available and brew upgrade hint in view:\n%s", view)
+	if !strings.Contains(view, "Update available") || !strings.Contains(view, "Upgrade mihomo (Homebrew)") {
+		t.Fatalf("expected update available and upgrade row in view:\n%s", view)
 	}
+	// Selecting Upgrade row (index 1) and pressing Enter opens confirmUpgradeMihomo.
+	m, _ = sendKey(m, "down")
+	m, _ = sendKey(m, "enter")
+	if m.modal.kind != modalConfirm || m.modal.action != confirmUpgradeMihomo {
+		t.Fatalf("expected confirmUpgradeMihomo modal from Upgrade action row")
+	}
+	m, _ = sendKey(m, "esc")
 
 	// Trigger GeoData update via 'u'.
 	m, geoCmd := sendKey(m, "u")
@@ -1569,8 +1657,8 @@ func TestProfilesFlattenDiffAndPercentageQuota(t *testing.T) {
 		t.Fatalf("expected inDiff=true and focus=paneRight, got inDiff=%v focus=%v", m.profiles.inDiff, m.profiles.focus)
 	}
 	diffView := m.View()
-	if !strings.Contains(diffView, "L1 Profiles") || !strings.Contains(diffView, "Diff:") {
-		t.Fatalf("expected L1 Profiles and Diff pane side-by-side in wide mode:\n%s", diffView)
+	if !strings.Contains(diffView, "Profiles (") || !strings.Contains(diffView, "Diff:") {
+		t.Fatalf("expected Profiles and Diff pane side-by-side in wide mode:\n%s", diffView)
 	}
 
 	// Press 'h' -> exits diff straight back to paneLeft (1-level depth).

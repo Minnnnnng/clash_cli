@@ -118,6 +118,9 @@ func (m Model) handleProxiesKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 				m.proxies.focus = paneRight
 				m.proxies.nodeCursor = m.selectedNodeIndexInCurrentGroup()
 			}
+		case " ":
+			m.openProxiesActionMenu(paneLeft)
+			return m, nil
 		case "T":
 			return m.triggerGroupBatchTest()
 		case "r":
@@ -126,7 +129,7 @@ func (m Model) handleProxiesKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// paneRight (L2 nodes list)
+	// paneRight (nodes list)
 	nodes := m.filteredNodesInCurrentGroup()
 	switch msg.String() {
 	case "h", "left", "esc":
@@ -165,36 +168,98 @@ func (m Model) handleProxiesKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			m.proxies.nodeCursor = clamp(m.proxies.nodeCursor-8, 0, len(nodes)-1)
 		}
 	case "s":
-		m.proxies.sortByDelay = !m.proxies.sortByDelay
-		m.proxies.nodeCursor = 0
-		if m.proxies.sortByDelay {
-			m.setToast("Sort: delay asc", toastInfo)
-		} else {
-			m.setToast("Sort: config order", toastInfo)
-		}
+		return m.toggleProxiesSort()
+	case " ":
+		m.openProxiesActionMenu(paneRight)
+		return m, nil
 	case "enter":
-		if len(nodes) == 0 || m.proxies.groupIdx >= len(m.proxies.groups) {
-			return m, nil
-		}
-		grp := m.proxies.groups[m.proxies.groupIdx]
-		if grp.Type != "Selector" {
-			m.setToast(fmt.Sprintf("%s is an automatic %s group", grp.Name, grp.Type), toastWarn)
-			return m, nil
-		}
-		node := nodes[clamp(m.proxies.nodeCursor, 0, len(nodes)-1)]
-		return m, m.selectProxyNodeCmd(grp.Name, node)
+		return m.switchSelectedProxyNode()
 	case "t":
-		if len(nodes) == 0 || m.proxies.groupIdx >= len(m.proxies.groups) {
-			return m, nil
-		}
-		grp := m.proxies.groups[m.proxies.groupIdx]
-		node := nodes[clamp(m.proxies.nodeCursor, 0, len(nodes)-1)]
-		m.setToast(fmt.Sprintf("Testing %s...", node), toastInfo)
-		return m, m.testSingleNodeCmd(grp.Name, node)
+		return m.testSelectedProxyNode()
 	case "T":
 		return m.triggerGroupBatchTest()
+	case "r":
+		return m, m.loadProxiesCmd()
 	}
 	return m, nil
+}
+
+func (m *Model) openProxiesActionMenu(focus paneFocus) {
+	if len(m.proxies.groups) == 0 {
+		m.openActionMenu("Proxy Actions", "proxy", "", []actionMenuItem{
+			{ID: "reload", Label: "Reload Proxy Groups", Key: "r"},
+		})
+		return
+	}
+	grp := m.proxies.groups[clamp(m.proxies.groupIdx, 0, len(m.proxies.groups)-1)]
+	if focus == paneLeft {
+		m.openActionMenu("Group: "+grp.Name, "proxy", grp.Name, []actionMenuItem{
+			{ID: "open_nodes", Label: "Open Nodes List", Key: "enter"},
+			{ID: "test_group", Label: "Test All Nodes in Group", Key: "T", Disabled: len(grp.All) == 0},
+			{ID: "reload", Label: "Reload Proxy Groups", Key: "r"},
+		})
+		return
+	}
+	nodes := m.filteredNodesInCurrentGroup()
+	hasNode := len(nodes) > 0
+	sortLabel := "Sort by Delay (Asc)"
+	if m.proxies.sortByDelay {
+		sortLabel = "Sort by Config Order"
+	}
+	switchHint := ""
+	switchDisabled := !hasNode
+	if grp.Type != "Selector" {
+		switchDisabled = true
+		switchHint = grp.Type + " auto"
+	}
+	title := "Node Actions"
+	if hasNode {
+		title = "Node: " + truncateVisual(nodes[clamp(m.proxies.nodeCursor, 0, len(nodes)-1)], 28)
+	}
+	m.openActionMenu(title, "proxy", grp.Name, []actionMenuItem{
+		{ID: "switch_node", Label: "Switch to Selected Node", Key: "enter", Disabled: switchDisabled, Hint: switchHint},
+		{ID: "test_node", Label: "Test Selected Node Latency", Key: "t", Disabled: !hasNode},
+		{ID: "test_group", Label: "Test All Nodes in Group", Key: "T", Disabled: len(grp.All) == 0},
+		{ID: "toggle_sort", Label: sortLabel, Key: "s"},
+		{ID: "search", Label: "Search / Filter Nodes", Key: "/"},
+		{ID: "reload", Label: "Reload Proxy Groups", Key: "r"},
+	})
+}
+
+func (m Model) toggleProxiesSort() (Model, tea.Cmd) {
+	m.proxies.sortByDelay = !m.proxies.sortByDelay
+	m.proxies.nodeCursor = 0
+	if m.proxies.sortByDelay {
+		m.setToast("Sort: delay asc", toastInfo)
+	} else {
+		m.setToast("Sort: config order", toastInfo)
+	}
+	return m, nil
+}
+
+func (m Model) switchSelectedProxyNode() (Model, tea.Cmd) {
+	nodes := m.filteredNodesInCurrentGroup()
+	if len(nodes) == 0 || m.proxies.groupIdx >= len(m.proxies.groups) {
+		return m, nil
+	}
+	grp := m.proxies.groups[m.proxies.groupIdx]
+	if grp.Type != "Selector" {
+		m.setToast(fmt.Sprintf("%s is an automatic %s group", grp.Name, grp.Type), toastWarn)
+		return m, nil
+	}
+	node := nodes[clamp(m.proxies.nodeCursor, 0, len(nodes)-1)]
+	return m, m.selectProxyNodeCmd(grp.Name, node)
+}
+
+func (m Model) testSelectedProxyNode() (Model, tea.Cmd) {
+	nodes := m.filteredNodesInCurrentGroup()
+	if len(nodes) == 0 || m.proxies.groupIdx >= len(m.proxies.groups) {
+		return m, nil
+	}
+	grp := m.proxies.groups[m.proxies.groupIdx]
+	node := nodes[clamp(m.proxies.nodeCursor, 0, len(nodes)-1)]
+	m.setToast(fmt.Sprintf("Testing %s...", node), toastInfo)
+	return m, m.testSingleNodeCmd(grp.Name, node)
 }
 
 func (m Model) triggerGroupBatchTest() (Model, tea.Cmd) {
@@ -618,7 +683,7 @@ func (m Model) renderProxies(width, height int) string {
 }
 
 func (m Model) renderProxiesLeftPane(width, height int, focused bool) string {
-	title := fmt.Sprintf("%s L1 Groups (%d)", m.icons.Group, len(m.proxies.groups))
+	title := fmt.Sprintf("%s Groups (%d)", m.icons.Group, len(m.proxies.groups))
 	innerW := max(width-4, 14)
 	var lines []string
 	if len(m.proxies.groups) == 0 {
@@ -657,7 +722,7 @@ func (m Model) renderProxiesLeftPane(width, height int, focused bool) string {
 			lines = append(lines, l1, l2)
 		}
 	}
-	lines = appendCardHints(lines, innerW, height, "[j/k]Select [l/Enter]Open [T]Test", m.theme)
+	lines = appendCardHints(lines, innerW, height, "[↑/↓]Select  [→/Enter]Nodes  [Space]Actions", m.theme)
 	return renderPane(title, lines, width, height, focused, m.theme)
 }
 
@@ -726,7 +791,7 @@ func (m Model) renderProxiesRightPane(width, height int, focused bool) string {
 		}
 	}
 
-	cardHint := "[h]Back [j/k]Move [Enter]Use [/]Search [t]Test [T]Group [s]Sort"
+	cardHint := "[←/Esc]Groups  [Enter]Switch  [/]Search  [Space]Actions"
 	if m.proxies.searching {
 		cardHint = "[Type]Filter [Enter]Apply [Esc]Clear"
 	}

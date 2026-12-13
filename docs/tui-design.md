@@ -40,53 +40,62 @@ clashctl ui ...
 
 ## 3. 整体信息架构与全局交互规范
 
+> 详细交互重构设计见：[2026-12-13-tui-ux-simplification-design.md](file:///Users/minnnnnng_/Documents/scripts/clashctl/docs/superpowers/specs/2026-12-13-tui-ux-simplification-design.md)。
+
 ### 3.1 屏幕区域划分
 
 整个 TUI 采用「固定顶栏 + 自适应主视口 + 固定底栏」三段式布局：
 
-1. **顶部 Chrome（3 行正文 + 边框）**：
-   - 状态摘要行：`clashctl` 版本、`mihomo` 版本、核心在线状态与模式（`Online (rule)` / `Offline`）、`SysProxy` 状态、`TUN` 状态、当前时间。
-   - 健康/提示行：`Doctor` 12 项自诊断摘要（全通过显示 `Health: 12/12 OK`，存在异常或未保存设置时展示首条高亮提示）。
-   - 标签导航栏：`[1: Overview]` `[2: Proxies]` `[3: Profiles]` `[4: Inspect]` `[5: Settings]`。
+1. **顶部 Chrome（自适应 Tab 栏 + 提示横幅）**：
+   - **宽屏模式**（终端宽度 `> 80` 列且内宽 `>= 64`）：完整展示带 `1-5` 编号的 5 个顶层 Tab：
+     `1  Overview  2  Proxies  3  Profiles  4  Inspect  5  Settings`
+   - **窄屏模式**（终端宽度 `<= 80` 列或内宽 `< 64`）：保留 3-Tab 展开窗口（展开当前及邻近 3 个 Tab 名称，其余折叠为图标）。
+   - **横幅提示行**（存在需重启核心等全局提醒时展示）：如 `! Core config saved — restart core to apply (Settings > Core or Ctrl+R)`；自动保存失败时提示 `! Settings auto-save failed — press Ctrl+S to retry`。
 2. **主视口（自适应剩余高度与宽度）**：
-   - 宽屏模式（终端宽度 `> 80` 列）：采用多卡片或左右分栏布局（左栏为 L1 上级菜单，右栏为 L2 下级菜单/详情/操作区）。
-   - 窄屏模式（终端宽度 `<= 80` 列）：单列堆叠，统一使用 `l` 进入下级菜单、`h` 返回上级菜单的栈式下钻导航。
+   - 宽屏模式（终端宽度 `> 80` 列）：Overview 采用多卡片仪表盘，Proxies / Profiles / Settings 采用左右分栏布局（左栏列表/分类、右栏详情/字段/动作行），Inspect 采用全宽单栏 + 顶部二级子标签条。
+   - 窄屏模式（终端宽度 `<= 80` 列）：单列堆叠或按栏切换，统一使用 `←/→`（兼容 `h/l`）在左栏/右栏与二级子视图之间切换。
 3. **底部 Chrome（2 行）**：
-   - **Toast 通知条**：异步展示操作结果或正在执行的后台动作（如 `✓ Switched Proxy -> HK-IEPL-01 (42ms)`、`⟳ Testing 24 nodes...`、`✗ TUN failed: mihomo not running as root`），成功提示 4 秒自动消退。
-   - **上下文快捷键提示栏**：根据当前 Tab 与菜单层级动态渲染可用按键。
+   - **Toast 通知条**：异步展示操作结果或正在执行的后台动作（如 `✓ Switched Proxy -> HK-IEPL-01 (42ms)`、`⟳ Testing 24 nodes...`、`✗ TUN failed: mihomo not running as root`），非错误提示 4 秒自动消退。
+   - **统一快捷键提示栏**：`[1-5/Tab]Tabs  [←/→]Pane  [Enter]Open  [Space]Actions  [q]Quit`，右侧固定对齐 `[?]Help`。
 
-### 3.2 统一导航规范与无冲突全局快捷键
+### 3.2 统一导航规范（5-Key 零学习成本模型）与全局控制键
 
-**所有页面严格遵循同一套 Vim 导航模型，且任何子页面都不允许覆盖 `1-5` 与 `h/j/k/l`（文本输入/搜索输入态除外）：**
+**所有页面与弹窗严格遵守统一「5-Key 核心导航 + 辅助键」模型；`←/→` 彻底归还页内与弹窗使用，不拦截顶层 Tab 切换：**
 
-1. **输入态优先（最高优先级）**：
-   - 文本输入框（`/` 搜索、新增订阅表单、Settings 行内字符串/数字编辑）激活时，按键录入文本；`Esc` 退出输入态、`Enter` 提交。
-   - 确认弹窗激活时，`y`/`Enter` 确认，`n`/`h`/`Esc` 取消。
-2. **Tab 切换（全局）**：
+1. **输入态与弹窗优先（最高优先级）**：
+   - 文本输入框（`/` 搜索过滤、新增订阅表单、行内/弹窗文本编辑）激活时，按键录入文本；`Esc` 退出输入态、`Enter` 提交。
+   - 弹窗（确认框、连接详情、操作菜单、帮助浮层等）激活时，由当前弹窗独占键盘焦点；其中确认框与连接详情底部按钮支持 `←/→`（`h/l`）切换焦点、`Enter` 执行。
+2. **顶层 Tab 切换（全局）**：
    - `1` / `2` / `3` / `4` / `5`：直接切换至 `1:Overview`、`2:Proxies`、`3:Profiles`、`4:Inspect`、`5:Settings`。
-   - `Tab` / `Shift+Tab`：向后 / 向前循环切换 Tab。
-3. **Vim 层级菜单导航（全局统一）**：
-   - `j` / `k`（兼容 `↓` / `↑`）：在当前聚焦菜单/列表中**上下移动光标**，或在只读视口（Doctor、Diff、Logs、Help）中**上下滚动**；`g` / `G` 跳至首行 / 末行，`Ctrl+d` / `Ctrl+u` 半页翻滚。
-   - `l`（兼容 `→` / `Enter`）：**进入下级菜单**（从左栏 L1 进入右栏 L2、从 L2 进入 L3 子页/详情弹窗/字段编辑态）。
-   - `h`（兼容 `←` / `Esc`）：**返回上级菜单**（关闭 L3 子页/弹窗回到 L2、从右栏 L2 回到左栏 L1）。位于 L1 根菜单时按 `h` 无副作用（**绝不误退出 TUI**）。
-4. **无冲突全局控制键（避开 `1-5`、`h/j/k/l`、`g/G`、`t/T`、`u/U`、`c/v`）**：
-   - `p`：切换 macOS 系统代理（`sysproxy.Manager.On` / `Off`）。
-   - `m`：轮换路由模式（`rule -> global -> direct -> rule`）。
-   - `Ctrl+T`：切换 TUN 模式（调用 `PatchTun` 并回读 `/configs` 校验是否因非 root 被回滚；改用 `Ctrl+T` 彻底避免与 Proxies 中的 `t`/`T` 测速冲突）。
+   - `Tab` / `Shift+Tab`：顺序 / 逆序循环切换 Tab。
+3. **5-Key 页内统一导航**：
+   - `↑` / `↓`（兼容 `j` / `k`）：在当前聚焦列表、动作行或只读视口中**上下移动光标 / 滚屏**；`g` / `G` 跳至首行 / 末行，`Ctrl+d` / `Ctrl+u` 半页翻滚。
+   - `←` / `→`（兼容 `h` / `l`）：在**页内左右栏**、**Inspect 二级子视图（Connections ↔ Logs）**、**弹窗底部按钮**之间切换焦点（位于最左侧根视图或 Doctor 返回外无副作用，**绝不误退出 TUI**）。
+   - `Enter`：确认选择、切换代理节点、编辑配置项、执行可选动作行，或在 Profiles 列表项上打开操作菜单。
+   - `Esc`：返回上级栏、关闭操作菜单/弹窗、或清除当前搜索/过滤/测速状态。
+4. **通用辅助与无冲突全局控制键**：
+   - `Space`：在 Proxies、Profiles、Inspect 光标位置呼出上下文 **`ActionMenu`**；在 Settings 用于切换布尔/枚举字段或执行当前动作行。
+   - `/`：打开页面内搜索或过滤框（Proxies 节点搜索、Inspect 连接与日志过滤）。
+   - `Ctrl+T`：切换 TUN 模式（调用 `PatchTun` 并回读 `/configs` 校验是否因非 root 被回滚）。
    - `Ctrl+R`：重建运行时配置并安全重启核心（弹出确认框）。
    - `S`（核心离线时可用）：直接启动 `mihomo` 核心（`core.Manager.Start`）。
    - `?`：打开/关闭全量快捷键帮助浮层。
-   - `q` / `Ctrl+C`：退出 TUI（若有未保存设置，先弹出确认提示）。
+   - `q` / `Ctrl+C`：退出 TUI（Settings 采用即改即存，正常编辑后可直接退出；仅当自动落盘失败残留未保存状态时才弹窗确认）。
 
-### 3.3 各 Tab 菜单层级映射表
+### 3.3 各 Tab 视图结构与通用 `ActionMenu` 设计
 
-| Tab | L1 上级菜单（按 `l` 深入） | L2 下级菜单 / 视图（按 `h` 返回 L1） | L3 子页 / 弹窗（按 `h` 返回 L2） |
+| Tab | 主视图 / 栏位结构 | 二级子视图 / 弹窗 | 上下文 `ActionMenu`（`Space` / `Enter`） |
 | --- | --- | --- | --- |
-| **1:Overview** | 总览面板（实时流量、Top 5、资源、站点延迟） | Doctor 12 项健康诊断子页（按 `l` 进入） | — |
-| **2:Proxies** | 左侧：策略组菜单（`Proxy`, `Streaming`, ...） | 右侧：当前组节点列表（切节点/`/`搜索/`t`/`T`测速） | — |
-| **3:Profiles** | 左侧：订阅与本地 Profile 列表 | 右侧：Profile 详情、增强链与快照备份列表 | Diff 对比视图 / 新增表单 / 确认弹窗 / `$EDITOR` |
-| **4:Inspect** | 左侧：排障菜单（`Connections` / `Logs`） | 右侧：活跃连接表 / 实时日志流视口 | 连接详情弹窗（完整链路、源目标、断连） |
-| **5:Settings** | 左侧：配置分组菜单（`Core`/`Proxy`/`Subscription`/`Test`/`Service`/`Files`） | 右侧：当前分组配置项列表 / 服务操作 / 文件清单 | 行内编辑态 / `services`·`bypass` 列表子页 / `$EDITOR` |
+| **1:Overview** | 实时流量、Top 连接、Totals/Processes/Probes | Doctor 12 项健康诊断子页（`d` 进入，`←/Esc` 返回） | —（直接提供 `d`/`m`/`p`/`t`/`r`/`S` 快捷控制） |
+| **2:Proxies** | 左栏：`Groups`；右栏：节点列表（`←/→` 切栏） | `/` 节点搜索过滤 | 左栏：Open Nodes / Test Group / Reload；右栏：Switch Node / Test Node / Test Group / Sort / Search / Reload |
+| **3:Profiles** | 左栏：`Profiles` + 底部 2 个可选动作行（Add / Update All）；右栏：详情与 `Backups` | Diff 对比视图 / Add 表单 / 确认弹窗 / `$EDITOR` | Profile（`Enter`/`Space`）：Activate（首项，双击 `Enter` 激活）/ Update / Diff / Backup / Edit Merge / Delete；Backup：Diff / Restore / Backup |
+| **4:Inspect** | **全宽单栏 + 顶部二级子标签条**（`Connections` \| `Logs`，`←/→` 直切并自动启停日志流） | 连接详情弹窗（含 `←/→` 切换 `Close Connection` / `Back` 按钮） | Connections：Details / Close / Filter / Sort / Close All；Logs：Pause(`p`) / Level(`v`) / Filter(`/`) / Clear(`C`) |
+| **5:Settings** | 左栏：8 个配置分组；右栏：结构化字段 + **可选动作行**（`↑/↓` + `Enter` 执行） | 行内文本编辑 / `services`·`bypass` 列表弹窗 / Reset 确认框 / `$EDITOR` | —（所有操作已直接内联为可选动作行） |
+
+**通用 `ActionMenu` 组件规范（[internal/tui/modal.go](file:///Users/minnnnnng_/Documents/scripts/clashctl/internal/tui/modal.go)）**：
+- 数据模型：`modalActionMenu` 配合 `actionMenuItem{ID, Label, Key, Danger, Disabled, Hint}`，支持上下选择自动跳过禁用项、右侧展示 `(Hint)` 与 `[Key]`、按下对应加速键直达执行。
+- 视觉语义：禁用项（如本地 Profile 的 Update、自动策略组的 Switch）以灰显呈现；危险项（如 Delete Profile、Restore Backup、Close All Connections、Clear Logs）以红色警示呈现。
+- 防覆盖机制：触发菜单项执行前，先提取上下文并关闭 `modalActionMenu`，再派发目标动作；避免需要二次确认弹窗（`modalConfirm`）的危险动作被菜单关闭逻辑误清或互相覆盖。
 
 ### 3.4 Nerd Font 图标规范与降级策略
 
@@ -122,8 +131,8 @@ clashctl ui ...
 
 ### 3.5 二次确认与离线降级策略
 
-- **必须弹窗确认的操作**：删除 Profile、从备份回滚配置、断开全部连接（`kill --all`）、重启 `mihomo` 核心、放弃未保存的 `Settings` 退出。
-- **核心离线降级**：当 `mihomo` 未运行或重启中断时，TUI **不退出**。`Overview` / `Proxies` / `Inspect` 展示离线引导（提示按 `S` 启动核心或按 `l` 进入 `Doctor` 排查）；`Profiles`（本地查看/备份/回滚）与 `Settings`（修改 `config.yaml` 与 `launchd` 自启）仍可正常使用。
+- **必须弹窗确认的操作**：删除 Profile、从备份回滚配置、断开全部连接（`kill --all`）、重启 `mihomo` 核心、升级 `mihomo`、重置任意 Settings 分组默认值，以及 Settings 自动落盘失败残留未保存状态时的退出操作。
+- **核心离线降级**：当 `mihomo` 未运行或重启中断时，TUI **不退出**。`Overview` / `Proxies` / `Inspect` 展示离线引导（Overview 明确提示按 `[S]` 启动核心、`[d]` 打开 Doctor、`[3]` 进入 Profiles、`[5]` 进入 Settings）；`Profiles`（本地查看/备份/回滚）与 `Settings`（修改 `config.yaml` 与 `launchd` 自启）仍可正常使用。
 
 ---
 
@@ -162,380 +171,261 @@ clashctl ui ...
  [1-5]切Tab [l]Doctor诊断 [p]系统代理 [m]模式 [Ctrl+T]TUN [r]站点测速 [Ctrl+R]重启 [q]退出
 ```
 
-#### 4.1.2 Overview 下级页面：Doctor 12 项健康诊断（按 `l` 进入，`h` 返回）
+#### 4.1.2 Overview 下级页面：Doctor 12 项健康诊断（按 `d` 进入，`←` / `Esc` 返回）
 
 ```text
 ╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ clashctl v0.2.0 · mihomo v1.19.2   ● Online (rule)   SysProxy: ON   TUN: OFF  15:10:12 │
-│ Health: 11/12 OK · 1 Warn                                                              │
-│ [1: Overview]  2: Proxies  3: Profiles  4: Inspect  5: Settings           [?]Help │
+│ 1  Overview  2  Proxies  3  Profiles  4  Inspect  5  Settings                     │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
-╭───  Overview > Doctor 12项健康诊断 (11 OK, 1 Warn, 0 Fail) ───────────────── [h]返回 ─╮
-│ ▸  1. [OK]   mihomo binary       /opt/homebrew/bin/mihomo (v1.19.2)                    │
-│    2. [OK]   config.yaml         valid (~/.config/clashctl/config.yaml)                │
-│    3. [OK]   profiles.yaml       active profile: main (86 nodes)                       │
-│    4. [OK]   runtime config      mihomo -t passed (~/.local/state/clashctl/config.yaml)│
-│    5. [OK]   socket directory    0700 drwx------ (~/.local/state/clashctl)             │
-│    6. [OK]   socket sun_path     41 bytes (< 104 bytes limit)                          │
-│    7. [OK]   core API            Unix socket reachable                                 │
-│    8. [OK]   system proxy        Wi-Fi HTTP/HTTPS/SOCKS -> 127.0.0.1:7897              │
-│    9. [WARN] launchd service     local.clashctl not installed (run: service enable)    │
-│   10. [OK]   geodata             geoip.metadb & geosite.dat present                    │
-│   11. [OK]   enhancements        Merge.yaml valid, no blocking Script.js               │
-│   12. [OK]   log file            core.log writable (1.8 MB)                            │
+╭───  Overview > Doctor 12 Checks (11 OK, 1 Warn, 0 Fail) ──────── [r]Rerun [←/Esc]Back ╮
+│ ▸  1. [OK]   mihomo binary      /opt/homebrew/bin/mihomo (v1.19.2)                     │
+│    2. [OK]   config.yaml        valid (~/.config/clashctl/config.yaml)                 │
+│    3. [OK]   profiles.yaml      active profile: main (86 nodes)                        │
+│    4. [OK]   runtime config     mihomo -t passed (~/.local/state/clashctl/config.yaml) │
+│    5. [OK]   socket directory   0700 drwx------ (~/.local/state/clashctl)              │
+│    6. [OK]   socket sun_path    41 bytes (< 104 bytes limit)                           │
+│    7. [OK]   core API           Unix socket reachable                                  │
+│    8. [OK]   system proxy       Wi-Fi HTTP/HTTPS/SOCKS -> 127.0.0.1:7897               │
+│    9. [WARN] launchd service    local.clashctl not installed (run: service enable)     │
+│   10. [OK]   geodata            Country.mmdb, geoip.dat, geosite.dat present           │
+│   11. [OK]   enhancements       Merge.yaml valid, no blocking Script.js                │
+│   12. [OK]   log file           core.log writable (1.8 MB)                             │
 │ ────────────────────────────────────────────────────────────────────────────────────── │
-│ 建议修复: 按 [5] 进入 Settings ->  Service 开启开机自启，或执行 service enable        │
+│ Fix: Open [5] Settings -> Service and select Install & Enable Service                  │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
- [j/k]上下查看  [r]重新执行12项诊断  [h]返回 Overview  [1-5]切Tab  [q]退出
+ [1-5/Tab]Tabs  [←/→]Pane  [Enter]Open  [Space]Actions  [q]Quit                    [?]Help
 ```
 
 #### 4.1.3 Overview 离线降级页面（核心 `Offline` 时）
 
 ```text
 ╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ clashctl v0.2.0 · mihomo -         ! Offline         SysProxy: OFF  TUN: OFF  15:10:20 │
-│ Health: 9/12 OK · 1 Fail: core API not reachable (run clashctl start or press S)       │
-│ [1: Overview]  2: Proxies  3: Profiles  4: Inspect  5: Settings           [?]Help │
+│ 1  Overview  2  Proxies  3  Profiles  4  Inspect  5  Settings                     │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
-╭─── ! 核心当前未运行 (Offline) ─────────────────────────────────────────────────────────╮
-│                                                                                        │
-│   mihomo Unix Socket 无响应: ~/.local/state/clashctl/mihomo.sock                       │
-│                                                                                        │
-│   可用操作:                                                                            │
-│     [S] 立即启动 mihomo 核心 (core.Manager.Start)                                      │
-│     [l]  进入 Doctor 查看 12 项自诊断与修复建议                                       │
-│     [3]  进入 Profiles 检查订阅或从备份快照恢复                                       │
-│     [5]  进入 Settings 检查 binary / mixed_port / launchd 配置                        │
-│                                                                                        │
-│   面板将在后台每秒自动探测核心状态，核心恢复后自动重连流量与监控视图。                 │
+╭────────────────────────────────────────────────────────────────────────────────────────╮
+│ Health: 9/12 OK · 1 Fail  [d] | ! Offline  [m] | SysProxy: OFF  [p] | TUN: OFF  [t]    │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
- ! Core offline — press [S] to start mihomo
- [S]启动核心  [l]Doctor诊断  [1-5]切换Tab  [?]帮助  [q]退出
+╭─── ! Core Offline ─────────────────────────────────────────────────────────────────────╮
+│                                                                                        │
+│   mihomo Unix Socket unreachable: ~/.local/state/clashctl/mihomo.sock                  │
+│                                                                                        │
+│   Available actions:                                                                   │
+│     [S] Start mihomo core now (core.Manager.Start)                                     │
+│     [d]  Open Doctor for 12 health checks & fix hints                                 │
+│     [3] Switch to  Profiles to check or restore backup                                │
+│     [5] Switch to  Settings to check binary / port / launchd                          │
+│                                                                                        │
+│   Polling core status every second; data refresh resumes automatically.                │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+ [1-5/Tab]Tabs  [←/→]Pane  [Enter]Open  [Space]Actions  [q]Quit                    [?]Help
 ```
 
 ---
 
-### 4.2 Tab 2: Proxies（策略组与节点选择 · 宽屏双栏）
+### 4.2 Tab 2: Proxies（策略组与节点选择 · 宽屏双栏 + ActionMenu）
 
 ```text
 ╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ clashctl v0.2.0 · mihomo v1.19.2   ● Online (rule)   SysProxy: ON   TUN: OFF  15:10:30 │
-│ Health: 12/12 OK                                                                       │
-│  1: Overview  [2: Proxies]  3: Profiles  4: Inspect  5: Settings          [?]Help │
+│ 1  Overview  2  Proxies  3  Profiles  4  Inspect  5  Settings                     │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
-╭───  L1 策略组 (6) ────────╮╭───  L2 节点列表: Proxy (24 nodes · 排序:原序) ──────────╮
-│ ▸  Proxy        [Selector]││  搜索: / hk_________________________________  [Esc清除] │
-│     HK-IEPL-01        42ms ││ ──────────────────────────────────────────────────────── │
-│    Streaming    [Selector]││   1    HK-BGP-01           1.0x   ███░░░░░░░    58ms     │
-│     SG-BGP-02         88ms ││   2 >  HK-IEPL-01          1.5x   ██░░░░░░░░    42ms     │
-│    OpenAI       [Selector]││   3    HK-IEPL-02          1.5x   ████░░░░░░    67ms     │
-│     US-West-03       165ms ││   4    HK-Premium-04       2.0x   ██████░░░░   134ms     │
-│    GitHub       [Selector]││   5    HK-Streaming-05     1.0x   █████████░   312ms     │
-│     DIRECT            12ms ││   6    HK-Backup-06        0.5x   ──────────   Timeout   │
-│    Final        [Selector]││   7    HK-Lite-07          1.0x   ░░░░░░░░░░    -        │
-│     Proxy             42ms ││                                                          │
-│    Auto-Best    [URLTest] ││                                                          │
-│     HK-IEPL-01        42ms ││ 进度:  测速中 18/24 (并发 8) ... [Esc]取消测速          │
-╰────────────────────────────╯╰──────────────────────────────────────────────────────────╯
+╭───  Groups (6) ──────────╮╭───────────────────────────────────────────────────────────╮
+│ ▸  Proxy      [Selector] ││  Search: / hk_______________________________  [Esc clear]│
+│     HK-IEPL-01       42ms ││ ───────────────────────────────────────────────────────── │
+│    Streaming  [Selector] ││   1   HK-BGP-01           1.0x   ███░░░░░   58ms          │
+│     SG-BGP-02        88ms ││ ▸ 2 > HK-IEPL-01          1.5x   ██░░░░░░   42ms          │
+│    OpenAI     [Selector] ││   3   HK-IEPL-02          1.5x   ████░░░░   67ms          │
+│     US-West-03      165ms ││   4   HK-Premium-04       2.0x   ██████░░  134ms          │
+│    GitHub     [Selector] ││   5   HK-Streaming-05     1.0x   ████████  312ms          │
+│     DIRECT           12ms ││   6   HK-Backup-06        0.5x   ────────  Timeout        │
+│    Auto-Best  [URLTest]  ││   7   HK-Lite-07          1.0x   ░░░░░░░░     -           │
+│     HK-IEPL-01       42ms ││ Testing  18/24 (conc 8)... [Esc]Cancel                   │
+│ [↑/↓]Select [→/Enter]Open ││ [←]Groups [Enter]Use [Space]Actions [/]Search [t/T]Test   │
+╰───────────────────────────╯╰───────────────────────────────────────────────────────────╯
  ⟳ Testing group Proxy (18/24)...
- [h/l]上下级切栏 [j/k]上下移动 [Enter]选中节点 [/]搜索 [t]测单节点 [T]测整组 [s]延迟排序
+ [1-5/Tab]Tabs  [←/→]Pane  [Enter]Open  [Space]Actions  [q]Quit                    [?]Help
 ```
 
 ---
 
 ### 4.3 Tab 3: Profiles
 
-#### 4.3.1 Profiles 主页面（宽屏双栏：L1 列表 / L2 详情与备份）
+#### 4.3.1 Profiles 主页面（宽屏双栏：左栏底部带动作行 / 右栏详情与备份）
 
 ```text
 ╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ clashctl v0.2.0 · mihomo v1.19.2   ● Online (rule)   SysProxy: ON   TUN: OFF  15:10:40 │
-│ Health: 12/12 OK                                                                       │
-│  1: Overview  2: Proxies  [3: Profiles]  4: Inspect  5: Settings          [?]Help │
+│ 1  Overview  2  Proxies  3  Profiles  4  Inspect  5  Settings                     │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
-╭───  L1 订阅与配置 (3) ────╮╭───  L2 配置详情: main (Active) ─────────────────────────╮
-│ ▸ ●  main        [remote] ││ 类型:  remote (86 nodes)                                │
-│       86 nodes · 2h ago    ││ 来源: https://sub.example.com/api/v1/client?token=***    │
-│       ████████░░ 142/200G  ││ 文件: ~/.config/clashctl/profiles/main.yaml              │
-│                            ││ 更新: 2026-12-12 12:15:00   到期: 2027-06-30             │
-│   ○  work-vpn     [local] ││  增强链: Merge.yaml ✓ | Rules - | Proxies - | Script -  │
-│       12 nodes · 5d ago    ││ ──────────────────────────────────────────────────────── │
-│                            ││  快照备份列表 (按 j/k 选择, l 查看 Diff, B 恢复):       │
-│   ○  backup-sub  [remote] ││ ▸ 1. 20261212-121500  (auto: update main)                │
-│       48 nodes · 1d ago    ││   2. 20261211-093012  (manual snapshot)                  │
-│       ███░░░░░░░  38/100G  ││   3. 20261210-210400  (auto: before restore)             │
-│                            ││                                                          │
-│                            ││ 快捷: [Enter]激活 [u]更新 [U]全更 [a]新增 [x]删除 [b]备份│
-╰────────────────────────────╯╰──────────────────────────────────────────────────────────╯
- ✓ Loaded 3 profiles, 3 backups
- [h/l]上下级切栏 [j/k]移动 [Enter]激活 [u/U]更新 [a]新增 [x]删除 [d]Diff [b/B]备份回滚 [e]
+╭───  Profiles (2) ─────────────────╮╭───  Profile Details: main (Active) ─────────────╮
+│ ▸ ●  main                [remote] ││ Type:     remote (86 nodes)                     │
+│       86 nodes · 2h ago            ││ Source:  https://sub.example.com/api/v1?token=** │
+│       ███████░░░░░  71.0%          ││ File:    ~/.config/clashctl/profiles/main.yaml   │
+│   ○  work-vpn             [local] ││ Updated: 2026-12-12 12:15:00  Expire: 2027-06-30 │
+│       12 nodes · 5d ago            ││  Enhance: Merge ✓ | Rules - | Script -          │
+│ ────────────────────────────────── ││ ──────────────────────────────────────────────── │
+│   + Add Subscription / Local       ││  Backups (↑/↓ select, Enter/Space actions):     │
+│   ↻ Update All Remote Subscriptions││ ▸ 1. 20261212-121500  (2026-12-12 12:15)          │
+│                                    ││   2. 20261211-093012  (2026-12-11 09:30)          │
+│ [Enter/Space]Actions [→]Backups    ││ [←]Profiles [Enter/Space]Backup Actions [b]New   │
+╰────────────────────────────────────╯╰──────────────────────────────────────────────────╯
+ ✓ Loaded 2 profiles, 2 backups
+ [1-5/Tab]Tabs  [←/→]Pane  [Enter]Open  [Space]Actions  [q]Quit                    [?]Help
 ```
 
-#### 4.3.2 Profiles 下级页面：Diff 对比视图（L3：按 `d` 或选中备份按 `l` 进入，`h` 返回）
+#### 4.3.2 Profiles 动作菜单、Diff 对比视图与弹窗
+
+```text
+╭─── Profile Actions: main ────────────────────────────────╮
+│ ──────────────────────────────────────────────────────── │
+│ ▸ Activate & Reload Profile             (Current) [Enter]│
+│   Update Subscription                                [u] │
+│   Diff vs Latest Backup                              [d] │
+│   Create Config Backup                               [b] │
+│   Edit Merge.yaml ($EDITOR)                          [e] │
+│   Delete Profile                                     [x] │
+│                                                          │
+│   [↑/↓]Select  [Enter]Run  [Esc]Cancel                   │
+╰──────────────────────────────────────────────────────────╯
+
+╭───  Diff: main vs 20261212-121500 ─────────────────────────── [←/Esc]Back ╮
+│ Summary: Proxies +3 / -1   Groups +0 / -0   Rules +12 / -4                 │
+│ ────────────────────────────────────────────────────────────────────────── │
+│ [Proxies]                                                                  │
+│   + HK-IEPL-05 (trojan · 1.5x)                                             │
+│   - HK-Legacy-02 (removed)                                                 │
+│ (1-6/24) [↑/↓]Scroll [B]Restore [←/Esc]Back                                │
+╰────────────────────────────────────────────────────────────────────────────╯
+
+╭─── ! Delete Profile ─────────────────────────────────────╮
+│  Delete profile "work-vpn"?                              │
+│  (File ~/.config/clashctl/profiles/work-vpn.yaml         │
+│   will be permanently removed)                           │
+│                                                          │
+│    [ ▸ Confirm (y) ]    [   Cancel (n) ]                 │
+│                                                          │
+│  [←/→]Switch  [Enter/y]Confirm  [Esc/n]Cancel            │
+╰──────────────────────────────────────────────────────────╯
+```
+
+---
+
+### 4.4 Tab 4: Inspect（全宽单栏 + 顶部二级子标签条）
+
+> 设计要点：移除占 1/3 宽度的左侧伪双栏与死键 `[w]Wide`；顶部子标签条配合 `←/→` 直接在 `Connections` 与 `Logs` 间切换，切入 `Logs` 自动启动流式订阅。
+
+#### 4.4.1 Inspect -> Connections 页面与连接详情弹窗
 
 ```text
 ╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ clashctl v0.2.0 · mihomo v1.19.2   ● Online (rule)   SysProxy: ON   TUN: OFF  15:10:48 │
-│ Health: 12/12 OK                                                                       │
-│  1: Overview  2: Proxies  [3: Profiles]  4: Inspect  5: Settings          [?]Help │
+│ 1  Overview  2  Proxies  3  Profiles  4  Inspect  5  Settings                     │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
-╭───  Profiles > main > Diff vs 20261212-121500 ───────────────────────────── [h]返回 ──╮
-│ 概要: 节点 +3 / -1   策略组 +0 / -0   规则 +12 / -4                                    │
+╭─── [  Connections (42) ]    Logs (IDLE) ─────────────────────── Sort:Rate · [←/→] ─╮
+│  Search: / github____________________________________________________  [Esc clear]    │
 │ ────────────────────────────────────────────────────────────────────────────────────── │
-│ [Proxies]                                                                              │
-│   + HK-IEPL-05 (trojan · 1.5x)                                                         │
-│   + SG-BGP-08  (vless · 1.0x)                                                          │
-│   + JP-IIJ-03  (ss · 1.0x)                                                             │
-│   - HK-Legacy-02 (removed)                                                             │
-│                                                                                        │
-│ [Rules]                                                                                │
-│   + DOMAIN-SUFFIX,anthropic.com,OpenAI                                                 │
-│   + DOMAIN-KEYWORD,claude,OpenAI                                                       │
-│   - DOMAIN-SUFFIX,old-cdn.example.com,Proxy                                            │
-│                                                                                        │
-│ (第 1-11 / 24 行)                                                                      │
+│ Endpoint                        Node                         ▲ Up Rate    ▼ Down Rate  │
+│ ▸  1. github.com:443            [SG-BGP-02]                  ▲ 6.4 KB/s   ▼ 2.1 MB/s   │
+│    2. assets.github.com:443     [SG-BGP-02]                  ▲ 1.2 KB/s   ▼ 310.0 KB/s │
+│    3. api.openai.com:443        [US-West-03]                 ▲ 41.0 KB/s  ▼ 820.5 KB/s │
+│    4. gist.github.com:443       [SG-BGP-02]                  ▲ 0 B/s      ▼ 1.2 KB/s   │
+│ ────────────────────────────────────────────────────────────────────────────────────── │
+│ ID: a8f12c90 · tcp · 127.0.0.1:54120 -> 140.82.113.4:443                               │
+│ Rule: DOMAIN-SUFFIX (github.com) · [Enter]Details [Space]Actions [/]Filter [s]Sort     │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
- [j/k]上下滚动  [g/G]首尾行  [Ctrl+d/u]半页翻滚  [B]恢复此备份  [h]返回 Profiles
+ [1-5/Tab]Tabs  [←/→]Pane  [Enter]Open  [Space]Actions  [q]Quit                    [?]Help
+
+╭───  Connection Details: a8f12c90-4e11 ──────────────────╮
+│  Host:     github.com:443                                │
+│  Dest IP:  140.82.113.4:443 (tcp · mixed)                │
+│  Source:   127.0.0.1:54120                               │
+│  Rule:     DOMAIN-SUFFIX (github.com)                    │
+│  Chain:    Proxy -> SG-Group -> SG-BGP-02                │
+│  Rate:     ▲ 6.4 KB/s   ▼ 2.1 MB/s                       │
+│  Traffic:  ▲ 148.2 KB   ▼ 12.6 MB  (uptime 00:01:42)     │
+│                                                          │
+│    [   Close Connection (x) ]    [ ▸ Back (Esc) ]        │
+│                                                          │
+│  [←/→]Switch  [Enter]Select  [x]Close  [Esc]Back         │
+╰──────────────────────────────────────────────────────────╯
 ```
 
-#### 4.3.3 Profiles 弹窗页：新增订阅表单与删除/回滚确认弹窗（居中覆盖）
+#### 4.4.2 Inspect -> Logs 页面（`←/→` 切入自动启动流）
 
 ```text
-╭───  新增订阅 / 本地配置 ────────────────────────────────╮
-│  名称 (Name):     work-sub______________________________ │
-│  来源 (URL/Path): https://sub.example.com/clash_________ │
-│  立即设为激活:    [✓] 设为当前 Profile 并热重载          │
-│                                                          │
-│             [ Enter 确认添加 ]      [ Esc 取消 ]         │
-╰──────────────────────────────────────────────────────────╯
-
-╭─── ! 确认操作 ───────────────────────────────────────────╮
-│  确定要删除 Profile "backup-sub" 吗?                     │
-│  (本地文件 ~/.config/clashctl/profiles/backup-sub.yaml   │
-│   将被永久移除)                                          │
-│                                                          │
-│               [ y / Enter 确认 ]    [ n / Esc 取消 ]     │
-╰──────────────────────────────────────────────────────────╯
+╭────────────────────────────────────────────────────────────────────────────────────────╮
+│ 1  Overview  2  Proxies  3  Profiles  4  Inspect  5  Settings                     │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+╭───  Connections (42)   [  Logs (LIVE) ] ───────────────────── Level:<info> · [←/→] ─╮
+│  Search: / openai____________________________________________________________________ │
+│ ────────────────────────────────────────────────────────────────────────────────────── │
+│ [INFO] [TCP] 127.0.0.1:54012 -> api.openai.com:443 match RuleSet using US-West-03      │
+│ [WARN] [DNS] chatgpt.com timeout via 223.5.5.5, retrying                               │
+│ [INFO] [TCP] 127.0.0.1:54088 -> cdn.oaistatic.com:443 match RuleSet using US-West-03   │
+│ [INFO] [TCP] 127.0.0.1:54101 -> api.openai.com:443 match RuleSet using US-West-03      │
+│ ────────────────────────────────────────────────────────────────────────────────────── │
+│ Buffer: 218/1000 lines · Auto-scroll ON                                                │
+│ [←/→]Switch View [↑/↓]Scroll [Space]Actions [p]Pause [v]Level [/]Filter [C]Clear       │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+ [1-5/Tab]Tabs  [←/→]Pane  [Enter]Open  [Space]Actions  [q]Quit                    [?]Help
 ```
 
 ---
 
-### 4.4 Tab 4: Inspect（排障菜单 · 宽屏双栏）
+### 4.5 Tab 5: Settings（即改即存 + 全分组可选动作行）
 
-> 设计要点：取消易与 `l` 冲突的旧热键，统一采用左侧 L1 子菜单（` Connections` / ` Logs`）+ 右侧 L2 视图，`l` 进入右侧交互、`h` 退回左侧菜单。
-
-#### 4.4.1 Inspect -> Connections 页面
+#### 4.5.1 Settings -> Core 页面（改 `core.*`/`api.*` 自动保存并显示重启横幅与动作行）
 
 ```text
 ╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ clashctl v0.2.0 · mihomo v1.19.2   ● Online (rule)   SysProxy: ON   TUN: OFF  15:11:00 │
-│ Health: 12/12 OK                                                                       │
-│  1: Overview  2: Proxies  3: Profiles  [4: Inspect]  5: Settings          [?]Help │
+│ 1  Overview  2  Proxies  3  Profiles  4  Inspect  5  Settings                     │
+│ ! Core config saved — restart core to apply (Settings > Core or Ctrl+R)                │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
-╭───  L1 排障菜单 ─────╮╭───  L2 Connections (42) · 排序:速率降序 ·  / github________ ╮
-│ ▸  Connections (42)  ││ ID      目标地址                 链路         ▲上传    ▼下载  │
-│    Logs       (LIVE) ││ ▸ a8f12 github.com:443           SG-02        6.4K/s   2.1M/s │
-│                       ││   91d04 assets.github.com:443    SG-02        1.2K/s 310.0K/s │
-│                       ││   4c7b1 api.github.com:443       SG-02        0.5K/s  18.4K/s │
-│                       ││   7e220 gist.github.com:443      SG-02        0.0B/s   1.2K/s │
-│                       ││   3f09c raw.githubusercontent    SG-02        0.1K/s   0.8K/s │
-│                       ││                                                               │
-│                       ││ ───────────────────────────────────────────────────────────── │
-│                       ││ 选中: TCP · Source 127.0.0.1:54120 -> 140.82.113.4:443        │
-│                       ││ 规则: DOMAIN-SUFFIX,github.com · 按 [l] 看完整链路与流量详情  │
-╰───────────────────────╯╰───────────────────────────────────────────────────────────────╯
- [h/l]上下级(h回左栏/l看详情) [j/k]上下移动 [/]过滤 [s]排序 [x]断选中 [X]断全部 [w]宽表
-```
-
-#### 4.4.2 Inspect -> Connections -> 连接详情弹窗（L3：选中连接按 `l` 打开，`h` 关闭）
-
-```text
-╭───  连接详情: a8f12c90-4e11 ────────────────────────────╮
-│  目标主机:   github.com:443                              │
-│  目标 IP:    140.82.113.4:443 (TCP · Inbound: mixed)     │
-│  源地址:     127.0.0.1:54120                             │
-│  命中规则:   DOMAIN-SUFFIX (github.com)                  │
-│  完整链路:   Proxy -> SG-Group -> SG-BGP-02              │
-│  实时速率:   ▲ 6.4 KB/s   ▼ 2.1 MB/s                     │
-│  累计流量:   ▲ 148.2 KB   ▼ 12.6 MB  (持续 00:01:42)     │
-│                                                          │
-│           [ x 断开此连接 ]        [ h / Esc 返回 ]       │
-╰──────────────────────────────────────────────────────────╯
-```
-
-#### 4.4.3 Inspect -> Logs 页面
-
-```text
-╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ clashctl v0.2.0 · mihomo v1.19.2   ● Online (rule)   SysProxy: ON   TUN: OFF  15:11:10 │
-│ Health: 12/12 OK                                                                       │
-│  1: Overview  2: Proxies  3: Profiles  [4: Inspect]  5: Settings          [?]Help │
-╰────────────────────────────────────────────────────────────────────────────────────────╯
-╭───  L1 排障菜单 ─────╮╭───  L2 Logs (LIVE) · 级别:<info> ·  / openai_______________ ╮
-│    Connections (42)  ││ 15:11:02 [INFO] [TCP] 127.0.0.1:54012 -> api.openai.com US-03 │
-│ ▸  Logs       (LIVE) ││ 15:11:04 [WARN] [DNS] chatgpt.com timeout via 223.5.5.5 retry │
-│                       ││ 15:11:05 [INFO] [TCP] 127.0.0.1:54088 -> cdn.oaistatic  US-03 │
-│                       ││ 15:11:07 [INFO] [TCP] 127.0.0.1:54101 -> api.openai.com US-03 │
-│                       ││ 15:11:09 [INFO] [TCP] 127.0.0.1:54119 -> auth0.openai   US-03 │
-│                       ││                                                               │
-│                       ││                                                               │
-│                       ││                                                               │
-│                       ││ ───────────────────────────────────────────────────────────── │
-│                       ││ 状态: 流式订阅中 (缓冲 218/1000 条, 自动滚屏 ON)              │
-╰───────────────────────╯╰───────────────────────────────────────────────────────────────╯
- [h]回左栏 [j/k]上下滚屏 [g/G]首尾 [v]切换日志级别 [/]关键词过滤 [Space]暂停/恢复 [C]清空
-```
-
----
-
-### 4.5 Tab 5: Settings（6 个分组完整页面布局）
-
-#### 4.5.1 Settings -> Core 页面
-
-```text
-╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ clashctl v0.2.0 · mihomo v1.19.2   ● Online (rule)   SysProxy: ON   TUN: OFF  15:11:20 │
-│ ! Unsaved changes: core.mixed_port (按 Ctrl+S 保存后按 Ctrl+R 重建核心生效)            │
-│  1: Overview  2: Proxies  3: Profiles  4: Inspect  [5: Settings]          [?]Help │
-╰────────────────────────────────────────────────────────────────────────────────────────╯
-╭───  L1 配置分组 ─────────╮╭───  L2 Core & API 设置 (需重启核心生效) ─────────────────╮
-│ ▸  Core (核心与接口)     ││ ▸ mixed_port     [ 7897 ]                      *已修改    │
-│    Proxy (系统代理)      ││   log_level      < info >         (debug/info/warn/err)   │
-│    Subscription (订阅)   ││   binary         ""               (自动探测: /opt/.../m)  │
-│    Test (并发测速)       ││   workdir        ~/.local/state/clashctl                  │
-│    Service (launchd自启) ││   config         ~/.local/state/clashctl/config.yaml      │
-│    Files ($EDITOR 外编)  ││   api.socket     ~/.local/state/clashctl/mihomo.sock      │
-│                           ││   api.secret     (未设置)                                 │
-│                           ││                                                           │
-│                           ││ ───────────────────────────────────────────────────────── │
-│                           ││ 说明: 混合代理端口 (1..65535)。按 [l] 进入编辑，[u]撤销。 │
+╭───  Settings ────────────╮╭───  Core & API (Auto-save · Restart Required) ───────────╮
+│ ▸  Core (Binary & API)   ││   mixed_port     [ 7897 ]               (1..65535)        │
+│    Proxy (System Proxy)  ││   log_level      < info >               (Enter/Space)     │
+│    Subscription          ││   binary         (auto-detect)                            │
+│    Test (Latency)        ││   workdir        ~/.local/state/clashctl                  │
+│    Service (launchd)     ││   config         ~/.local/state/clashctl/config.yaml      │
+│    Files ($EDITOR)       ││   api.socket     ~/.local/state/clashctl/mihomo.sock      │
+│    UI (Theme)            ││   api.secret     (unset)                                  │
+│    Updates               ││ ▸ [ ↻ Rebuild & Restart Core ]                            │
+│                           ││   [ ↺ Reset Core to Defaults ]                            │
+│ [↑/↓]Select [→/Enter]Open ││ [←]Categories [Enter/Space]Edit or Run                    │
 ╰───────────────────────────╯╰───────────────────────────────────────────────────────────╯
- [h/l]上下级切栏 [j/k]选择项 [l/Enter]编辑 [Space]切枚举 [Ctrl+S]校验保存 [Ctrl+R]重启生效
+ ✓ Saved config.yaml (restart core to apply)
+ [1-5/Tab]Tabs  [←/→]Pane  [Enter]Open  [Space]Actions  [q]Quit                    [?]Help
 ```
 
-#### 4.5.2 Settings -> Proxy 页面（含 L3 `bypass` 列表子页）
+#### 4.5.2 Settings -> Proxy / Service / Updates / Files（全部操作为可选动作行）
 
 ```text
-╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ clashctl v0.2.0 · mihomo v1.19.2   ● Online (rule)   SysProxy: ON   TUN: OFF  15:11:25 │
-│ Health: 12/12 OK                                                                       │
-│  1: Overview  2: Proxies  3: Profiles  4: Inspect  [5: Settings]          [?]Help │
-╰────────────────────────────────────────────────────────────────────────────────────────╯
-╭───  L1 配置分组 ─────────╮╭───  L2 Proxy 系统代理设置 ───────────────────────────────╮
-│    Core (核心与接口)     ││   enabled        [✓] 开启 macOS 系统代理                  │
-│ ▸  Proxy (系统代理)      ││   socks          [✓] 同时配置 SOCKS5 代理                 │
-│    Subscription (订阅)   ││   services       [] (自动检测全部活跃网卡: Wi-Fi) [l]多选 │
-│    Test (并发测速)       ││ ▸ bypass         5 entries (127.0.0.1, localhost.) [l]编辑│
-│    Service (launchd自启) ││                                                           │
-│    Files ($EDITOR 外编)  ││                                                           │
-│                           ││                                                           │
-│                           ││                                                           │
-│                           ││ ───────────────────────────────────────────────────────── │
-│                           ││ 提示: 保存后按 [a] 立即重新应用系统代理 (Off -> On)。     │
-╰───────────────────────────╯╰───────────────────────────────────────────────────────────╯
- [h/l]上下级(l进子列表) [j/k]移动 [Space]开关布尔 [Ctrl+S]保存 [a]重应用系统代理
+╭───  System Proxy (Auto-save) ─────────────────────────────╮
+│   enabled        [✓]                 Enable system proxy   │
+│   socks          [✓]                 Also set SOCKS5       │
+│   services       [] (auto-detect)    [Enter] Select        │
+│   bypass         5 entries           [Enter] Edit list     │
+│ ▸ [ ↻ Re-apply System Proxy (Off -> On) ]                  │
+│   [ ↺ Reset Proxy to Defaults ]                            │
+╰────────────────────────────────────────────────────────────╯
 
-╭───  L3 Proxy > bypass 绕过列表 (5) ─────────── [h]返回 ─╮
-│ ▸ 1. 127.0.0.1                                           │
-│   2. localhost                                           │
-│   3. *.local                                             │
-│   4. 192.168.0.0/16                                      │
-│   5. 10.0.0.0/8                                          │
-│                                                          │
-│ [j/k]移动 [a]新增条目 [l/Enter]修改 [x]删除 [h]返回上级  │
-╰──────────────────────────────────────────────────────────╯
-```
+╭───  Service (launchd) ────────────────────────────────────╮
+│ Status: ● Loaded & Running (PID 4120)                      │
+│ Plist:  ~/Library/LaunchAgents/local.clashctl.plist        │
+│ ────────────────────────────────────────────────────────── │
+│   label          local.clashctl                            │
+│   auto_start     [✓]                 Start on login        │
+│ ▸ [ ▶ Install & Enable Service ]     (service enable)      │
+│   [ ■ Disable & Remove Service ]     (service disable)     │
+│   [ ↻ Restart launchd Service ]      (kickstart)           │
+│   [ ⟳ Refresh Service Status ]                             │
+│   [ ↺ Reset Service to Defaults ]                          │
+╰────────────────────────────────────────────────────────────╯
 
-#### 4.5.3 Settings -> Subscription 页面
-
-```text
-╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ clashctl v0.2.0 · mihomo v1.19.2   ● Online (rule)   SysProxy: ON   TUN: OFF  15:11:30 │
-│ Health: 12/12 OK                                                                       │
-│  1: Overview  2: Proxies  3: Profiles  4: Inspect  [5: Settings]          [?]Help │
-╰────────────────────────────────────────────────────────────────────────────────────────╯
-╭───  L1 配置分组 ─────────╮╭───  L2 Subscription 订阅下载设置 (保存即生效) ───────────╮
-│    Core (核心与接口)     ││ ▸ proxy_mode     < auto >           (auto/direct/force)   │
-│    Proxy (系统代理)      ││   timeout_sec    [ 60 ]             (单次下载超时秒数)    │
-│ ▸  Subscription (订阅)   ││   user_agent     clash-verge/v2.4.2                       │
-│    Test (并发测速)       ││                                                           │
-│    Service (launchd自启) ││                                                           │
-│    Files ($EDITOR 外编)  ││                                                           │
-│                           ││                                                           │
-│                           ││                                                           │
-│                           ││ ───────────────────────────────────────────────────────── │
-│                           ││ 说明: auto 模式优先直连，失败后自动通过本地代理重试。     │
-╰───────────────────────────╯╰───────────────────────────────────────────────────────────╯
- [h/l]上下级切栏 [j/k]选择项 [l/Enter]编辑 [Space]切枚举 [Ctrl+S]校验并保存 [u]恢复默认值
-```
-
-#### 4.5.4 Settings -> Test 页面
-
-```text
-╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ clashctl v0.2.0 · mihomo v1.19.2   ● Online (rule)   SysProxy: ON   TUN: OFF  15:11:35 │
-│ Health: 12/12 OK                                                                       │
-│  1: Overview  2: Proxies  3: Profiles  4: Inspect  [5: Settings]          [?]Help │
-╰────────────────────────────────────────────────────────────────────────────────────────╯
-╭───  L1 配置分组 ─────────╮╭───  L2 Test 并发测速设置 (保存即生效) ───────────────────╮
-│    Core (核心与接口)     ││ ▸ url            http://www.gstatic.com/generate_204      │
-│    Proxy (系统代理)      ││   timeout_ms     [ 5000 ]           (单节点测速超时 ms)   │
-│    Subscription (订阅)   ││   concurrency    [ 8 ]              (并发协程数 1..64)    │
-│ ▸  Test (并发测速)       ││                                                           │
-│    Service (launchd自启) ││                                                           │
-│    Files ($EDITOR 外编)  ││                                                           │
-│                           ││                                                           │
-│                           ││                                                           │
-│                           ││ ───────────────────────────────────────────────────────── │
-│                           ││ 说明: 作用于 CLI `clashctl test` 与 TUI Proxies 测速。    │
-╰───────────────────────────╯╰───────────────────────────────────────────────────────────╯
- [h/l]上下级切栏 [j/k]选择项 [l/Enter]编辑字符串/数值 [Ctrl+S]校验并保存 [u]恢复默认值
-```
-
-#### 4.5.5 Settings -> Service 页面
-
-```text
-╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ clashctl v0.2.0 · mihomo v1.19.2   ● Online (rule)   SysProxy: ON   TUN: OFF  15:11:40 │
-│ Health: 12/12 OK                                                                       │
-│  1: Overview  2: Proxies  3: Profiles  4: Inspect  [5: Settings]          [?]Help │
-╰────────────────────────────────────────────────────────────────────────────────────────╯
-╭───  L1 配置分组 ─────────╮╭───  L2 Service (launchd 后台服务托管) ───────────────────╮
-│    Core (核心与接口)     ││   当前运行状态:  ● Loaded & Running (PID 4120)            │
-│    Proxy (系统代理)      ││   Plist 文件:    ~/Library/LaunchAgents/local.clashctl.pl │
-│    Subscription (订阅)   ││ ───────────────────────────────────────────────────────── │
-│    Test (并发测速)       ││ ▸ label          local.clashctl                           │
-│ ▸  Service (launchd自启) ││   auto_start     [✓] 登录时自动启动                       │
-│    Files ($EDITOR 外编)  ││                                                           │
-│                           ││   [E] 安装并启用开机自启 (service enable)                 │
-│                           ││   [D] 卸载开机自启服务   (service disable)                │
-│                           ││   [K] 重启 launchd 服务  (kickstart)                      │
-│                           ││   [r] 刷新服务状态                                        │
-╰───────────────────────────╯╰───────────────────────────────────────────────────────────╯
- [h/l]上下级切栏 [j/k]移动 [l/Enter]编辑 [E]启用 [D]卸载 [K]重启服务 [Ctrl+S]保存配置
-```
-
-#### 4.5.6 Settings -> Files 页面（`$EDITOR` 外编 + `mihomo -t` 校验）
-
-```text
-╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ clashctl v0.2.0 · mihomo v1.19.2   ● Online (rule)   SysProxy: ON   TUN: OFF  15:11:45 │
-│ Health: 12/12 OK                                                                       │
-│  1: Overview  2: Proxies  3: Profiles  4: Inspect  [5: Settings]          [?]Help │
-╰────────────────────────────────────────────────────────────────────────────────────────╯
-╭───  L1 配置分组 ─────────╮╭───  L2 Files (外部编辑器 $EDITOR) ───────────────────────╮
-│    Core (核心与接口)     ││ ▸ 1.  config.yaml       ~/.config/clashctl/config.yaml   │
-│    Proxy (系统代理)      ││   2.  profiles.yaml     ~/.config/clashctl/profiles.yaml │
-│    Subscription (订阅)   ││   3.  Merge.yaml (全局) ~/.config/clashctl/profiles/Me.. │
-│    Test (并发测速)       ││   4.  main.yaml (当前)  ~/.config/clashctl/profiles/ma.. │
-│    Service (launchd自启) ││                                                           │
-│ ▸  Files ($EDITOR 外编)  ││                                                           │
-│                           ││                                                           │
-│                           ││                                                           │
-│                           ││ ───────────────────────────────────────────────────────── │
-│                           ││ 流程: [l/Enter] 挂起TUI -> $EDITOR -> 退出自动 mihomo -t  │
-╰───────────────────────────╯╰───────────────────────────────────────────────────────────╯
- [h/l]上下级切栏 [j/k]选择文件 [l/Enter]用 $EDITOR 打开并校验 [c]新建 Merge.yaml
+╭───  Updates (Core, Geo & Providers) ──────────────────────╮
+│ ▸ mihomo Core    v1.19.2 (up to date)           via brew   │
+│   [ ⬆ Upgrade mihomo via Homebrew ]                        │
+│   GeoData        3/3 files present        [u] Update Geo   │
+│   Providers      Proxy & Rule providers                    │
+│   Subscriptions  Remote profiles                           │
+╰────────────────────────────────────────────────────────────╯
 ```
 
 ---
@@ -545,49 +435,50 @@ clashctl ui ...
 #### 4.6.1 全局 `?` 快捷键帮助浮层
 
 ```text
-╭───  clashctl TUI 快捷键帮助 ──────────── [h/Esc/?]关闭 ─╮
-│  [Tab 切换]                                              │
-│   1..5       直达 Overview/Proxies/Profiles/Inspect/Set  │
-│   Tab/S-Tab  顺序 / 逆序循环切换 Tab                     │
-│  [Vim 层级导航 (全页面通用)]                             │
-│   j / k      菜单或列表向下 / 向上 (含视口滚屏)          │
-│   l / Enter  进入下级菜单 / 右侧栏 / 详情 / 编辑         │
-│   h / Esc    返回上级菜单 / 左侧栏 / 关闭弹窗            │
-│   g / G      跳至首行 / 末行 (Ctrl+d/u 半页滚屏)         │
-│  [全局控制]                                              │
-│   p / m      开关系统代理 / 轮换路由模式                 │
-│   Ctrl+T     开关 TUN 模式 (含 root 回读校验)            │
-│   Ctrl+R     重建配置并重启核心 (S: 离线时启动核心)      │
-│   ? / q      帮助浮层 / 退出 TUI                         │
+╭───  clashctl TUI Help   [Esc/?] Close ──────────────────╮
+│  [5-Key Navigation (All Tabs)]                           │
+│   1..5 / Tab Jump or cycle tabs (Shift+Tab reverses)     │
+│   ↑/↓ (j/k)  Move cursor or scroll (g/G, Ctrl+d/u page)  │
+│   ←/→ (h/l)  Switch pane, sub-view, or modal button      │
+│   Enter      Confirm, switch node, or open Action Menu   │
+│   Space      Open contextual Action Menu anywhere        │
+│   Esc        Back / cancel / close menu or modal         │
+│  [Global Controls]                                       │
+│   Ctrl+T     Toggle TUN mode (verifies root & reads back)│
+│   Ctrl+R     Rebuild runtime config & restart core       │
+│   ? / q      Toggle help / Quit TUI                      │
+│  [Tab Accelerators]                                      │
+│   Overview:  d Doctor | m Mode | p SysProxy | t TUN | r  │
+│   Proxies:   / Search | Enter Use | t Test | T Group | s │
+│   Profiles:  Enter Actions | u/U Update | a Add | d Diff │
+│   Inspect:   ←/→ Conns/Logs | / Filter | s Sort | p Pause│
+│   Settings:  Changes auto-save; Enter/Space edits or runs│
 ╰──────────────────────────────────────────────────────────╯
 ```
 
-#### 4.6.2 窄终端（`<= 80` 列）上下级菜单下钻示意（L1 -> `l` -> L2 -> `h`）
+#### 4.6.2 窄终端（`<= 80` 列）切换与操作示意（`←/→` 切栏，`Space` 呼出操作菜单）
 
 ```text
-╭───  L1 窄屏上级菜单: 策略组 (6) ────────────────────────╮
-│ clashctl v0.2.0 · ● Online (rule) · Proxy:ON · TUN:OFF   │
-│ [1: Over] [2: Prox] 3: Prof 4: Insp 5: Set  [?]Help │
+╭──────────────────────────────────────────────────────────╮
+│  Over [ Proxies]  Prof                              │
 ╰──────────────────────────────────────────────────────────╯
-╭─── 策略组列表 (按 l 进入节点菜单) ───────────────────────╮
+╭───  Groups (6) ─────────────────────────────────────────╮
 │ ▸  Proxy        [Selector]    HK-IEPL-01          42ms  │
 │    Streaming    [Selector]    SG-BGP-02           88ms  │
 │    OpenAI       [Selector]    US-West-03         165ms  │
-│    GitHub       [Selector]    DIRECT              12ms  │
 │    Auto-Best    [URLTest]     HK-IEPL-01          42ms  │
+│ [↑/↓]Select  [→/Enter]Nodes  [Space]Actions              │
 ╰──────────────────────────────────────────────────────────╯
- [j/k]选择策略组  [l/Enter]进入节点列表  [T]全组测速  [1-5]切Tab
 
-╭───  L2 窄屏下级菜单: Proxy (24 nodes) ──────── [h]返回 ─╮
-│  搜索: / hk___________________________                  │
-│   1    HK-BGP-01         1.0x   ███░░░░    58ms          │
-│   2 >  HK-IEPL-01        1.5x   ██░░░░░    42ms          │
-│   3    HK-IEPL-02        1.5x   ████░░░    67ms          │
-│   4    HK-Premium-04     2.0x   ██████░   134ms          │
+╭─── Proxy: HK-IEPL-01 ───────────────────────── [←]Groups ╮
+│  Search: / hk___________________________                │
+│   1   HK-BGP-01         1.0x   ███░░░░    58ms           │
+│ ▸ 2 > HK-IEPL-01        1.5x   ██░░░░░    42ms           │
+│   3   HK-IEPL-02        1.5x   ████░░░    67ms           │
+│   4   HK-Premium-04     2.0x   ██████░   134ms           │
 ╰──────────────────────────────────────────────────────────╯
  ✓ Selected HK-IEPL-01 (42ms)
- [j/k]移动  [Enter]选中节点  [t]测单节点  [T]测整组  [h/Esc]返回
-```
+ [1-5/Tab]Tabs [←/→]Pane [Enter]Open [Space]Actions [?]Help
 
 ---
 
@@ -595,34 +486,35 @@ clashctl ui ...
 
 ### 5.1 Tab 1: Overview
 - **数据来源**：直接复用 [internal/dashboard/collect.go](file:///Users/minnnnnng_/Documents/scripts/clashctl/internal/dashboard/collect.go) 的 `TrafficSampler`、`ComputeTopConnections`、`ProbeTargetsViaProxy`、`CollectProcessStats` 与 `SummarizeDoctor`。
-- **交互控制**：`p`/`m`/`Ctrl+T`/`Ctrl+R` 异步派发写命令，操作完成后立即触发一次 `collectFastCmd()` 刷新状态栏，并在底部输出 Toast。
+- **交互控制**：`p`/`m`/`t`（或全局 `Ctrl+T`）/`Ctrl+R` 异步派发写命令，操作完成后立即触发一次 `collectFastCmd()` 刷新状态栏，并在底部输出 Toast。
 - **TUN 回读校验**：沿用 [internal/cli/nodes.go](file:///Users/minnnnnng_/Documents/scripts/clashctl/internal/cli/nodes.go) 的 `tun` 逻辑，调用 `PatchTun` 后重新读取 `Configs`，若 `Tun.Enable` 与目标不一致，提示需以 `root` 运行核心。
-- **Doctor 下钻**：在 Overview 按 `l` 展开完整的 12 项检测详情，按 `r` 重检，按 `h` 返回主监控视图。
+- **Doctor 下钻**：在 Overview 按 `d` 展开完整的 12 项检测详情，按 `r` 重检，按 `←` / `h` / `Esc` 返回主监控视图。
 
 ### 5.2 Tab 2: Proxies
-- **分组顺序**：复用 `mihomo.SelectorGroups(resp)` 保持与 `clashctl nodes` 一致的分组排序；同时可展示 `URLTest` / `Fallback` 等只读自动组当前选中节点，选中只读组时禁用节点写入并给出提示。
-- **节点展示**：复用 `ui.SplitRate` 提取倍率标签（如 `1.5x`），延迟条与着色阈值与 `dashboard` 保持一致（`<100ms` 绿、`100~250ms` 黄、`>250ms` 或超时红）。
+- **分组顺序与栏位切换**：复用 `mihomo.SelectorGroups(resp)` 保持与 `clashctl nodes` 一致的分组排序；左栏展示策略组（去掉 `L1` 前缀），右栏展示当前组节点列表，`←/→`（`h/l`）自由切换栏位。选中 `URLTest` / `Fallback` 等只读自动组时，禁止节点写入并给出提示。
+- **节点操作与 `ActionMenu`**：右栏选中节点按 `Enter` 直接切换节点；在左栏或右栏按 `Space` 呼出 `proxy` 操作菜单（左栏：Open Nodes List / Test All Nodes in Group / Reload Proxy Groups；右栏：Switch to Selected Node / Test Selected Node / Test All Nodes in Group / Sort toggle / Search / Reload）。
 - **并发测速体验**：按 `cfg.Test.Concurrency` 控制并发度，`cfg.Test.TimeoutMs` 控制单节点超时；每测完一个节点即通过 channel/msg 增量更新列表行与底部进度，支持 `Esc` 取消当前批量测速。
 
 ### 5.3 Tab 3: Profiles
 - **业务调用**：全部委托给 [internal/profile/manager.go](file:///Users/minnnnnng_/Documents/scripts/clashctl/internal/profile/manager.go)（`List`、`Use`、`Update`、`UpdateAll`、`Add`、`Remove`）、[backup.go](file:///Users/minnnnnng_/Documents/scripts/clashctl/internal/profile/backup.go)（`CreateBackup`、`ListBackups`、`RestoreBackup`）与 [diff.go](file:///Users/minnnnnng_/Documents/scripts/clashctl/internal/profile/diff.go)（`DiffProfile`）。
-- **Diff 查看器**：按 `d` 或在右侧备份列表选中某条备份按 `l` 进入 `bubbles/viewport` 对比视图，`j/k` 滚屏，`h` 返回。
-- **外部编辑器集成**：按 `e` 编辑 `Merge.yaml` 或当前 Profile 补丁时，通过 `tea.ExecProcess` 挂起 TUI 并启动 `$EDITOR`（回退 `vi`）；退出编辑器返回 TUI 后，自动调用 `core.ValidateConfig`（`mihomo -t`）验证语法，校验通过则提示是否立即热重载或重启应用。
+- **左栏底部动作行**：左栏在 Profile 列表之后提供 `+ Add Subscription / Local Profile` 与 `↻ Update All Remote Subscriptions` 两个可选动作行，可直接用 `↑/↓` 选中后按 `Enter` 触发。
+- **Profile 与 Backup 操作菜单**：
+  - 光标位于左侧 Profile 项时，按 `Enter` 或 `Space` 打开 `profile` 操作菜单（首项为 `Activate & Reload Profile`，因此**连按两次 `Enter` 即完成激活**；同时覆盖 Update Subscription、Diff vs Latest Backup、Create Config Backup、Edit Merge.yaml、Delete Profile）。
+  - 光标位于右侧 Backups 列表时，按 `Enter` 或 `Space` 打开 `backup` 操作菜单（View Diff vs Current、Restore This Backup、Create New Backup）。
+- **外部编辑器与 Diff**：进入 Diff 后可用 `↑/↓`（`j/k`）滚屏、`←/Esc` 返回；编辑 `Merge.yaml` 时通过 `tea.ExecProcess` 挂起 TUI 启动 `$EDITOR`（回退 `vi`），退出后自动调用 `core.ValidateConfig`（`mihomo -t`）验证语法。
 
 ### 5.4 Tab 4: Inspect
-- **导航与子视图**：左侧 L1 菜单选择 `Connections` / `Logs` 后按 `l` 聚焦右侧，按 `h` 退回左侧（彻底替代旧版会冲突的 `c/l` 快捷键）。
-- **Connections 子视图**：每秒或按需刷新 `mihomo.Client.Connections`，支持 `/` 域名/链路过滤、`s` 排序切换、`l` 打开连接详情弹窗、`x` 调用 `DeleteConnection`、`X` 二次确认后调用 `DeleteAllConnections`。
-- **Logs 子视图**：**按需订阅**策略——仅当右侧进入 `Logs` 视图时开启 `mihomo.Client.Logs(ctx, level)`，切回 `Connections` 或离开 `Inspect` 时自动 cancel context 关闭流，避免无谓占用内存与 socket 连接；内部维护固定上限（1000 条）环形缓冲区。
+- **全宽单栏 + 顶部二级子标签条**：彻底去除原左侧伪双栏与死键 `[w]Wide`，顶部展示 `Connections (N)` 与 `Logs (LIVE|PAUSED|IDLE)` 两个子标签；按 `←/→`（`h/l`）直接切换子视图。
+- **Connections 子视图**：每秒或按需刷新 `mihomo.Client.Connections`，支持 `/` 过滤、`s` 排序切换、`Enter` 打开连接详情弹窗（底部支持 `←/→` 在 `[ Close Connection (x) ]` 与 `[ Back (Esc) ]` 间切换）、`Space` 呼出 `inspect_conns` 操作菜单（含 `x` 断当前连接与 `X` 二次确认断全连接）。
+- **Logs 自动流生命周期**：切至 `Logs` 子视图且核心在线时**自动启动** `mihomo.Client.Logs(ctx, level)` 订阅，切回 `Connections` 或离开 `TabInspect` 时自动 cancel context 关闭流；内部维护固定上限（1000 条）环形缓冲区；支持 `p` 快捷暂停/恢复、`v` 切换级别、`/` 过滤、`C` 清空及 `Space` 呼出 `inspect_logs` 操作菜单。
 
 ### 5.5 Tab 5: Settings
-- **编辑副本机制**：进入页面时克隆一份 `config.Config` 作为工作副本，校验规则完全复用 `cfg.NormalizeAndValidate()`，确保 `mixed_port` 范围、`sun_path < 104` 等约束即时拦截错误输入。
-- **层级编辑**：左侧 L1 选分组（`Core`/`Proxy`/`Subscription`/`Test`/`Service`/`Files`），`l` 进入右侧 L2 字段列表；标量字段按 `l`/`Enter` 触发行内编辑或枚举切换，数组字段（`services` / `bypass`）按 `l` 深入 L3 列表子页增删，`h` 逐级返回。
-- **生效分级提示**：
-  - 修改 `test.*` / `subscription.*`：保存后立即生效（下次测速/更新订阅即用新配置）。
-  - 修改 `proxy.*`：保存后提示按 `a` 立即重新应用系统代理（`Off` + `On`）。
-  - 修改 `core.*` / `api.*`：保存后顶部常驻提示需要重建运行时配置并重启核心（按 `Ctrl+R` 一键生效）。
-- **Service 管理**：在 `Service` 分组直接读取 `service.Manager.Status`，提供一键 `E` (`Enable`) / `D` (`Disable`) / `K` (`Kickstart`) 操作。
-- **Files 外编**：在 `Files` 分组列出 `config.yaml`、`profiles.yaml`、`Merge.yaml` 与各 Profile YAML，按 `l`/`Enter` 挂起 TUI 打开 `$EDITOR`，退出后自动执行配置校验。
+- **即改即存与校验机制**：进入页面加载 `config.Config` 工作副本；每次切换布尔、循环枚举、提交 `modalTextEdit` 或变更 `modalListEditor`，先经 `candidate.NormalizeAndValidate()` 校验（拦截非法端口、`sun_path >= 104` 等），通过后**立即调用 `config.SaveConfig` 原子写入 `config.yaml`** 并同步更新 `m.deps.Config`。仅当落盘失败时保留 `dirty` 标记并在顶部提示按 `Ctrl+S` 重试。
+- **分级生效与重启引导**：
+  - 修改 `test.*` / `subscription.*` / `ui.*`：保存即刻生效。
+  - 修改 `proxy.*`：保存后可通过 `Proxy` 分组内的 `[ ↻ Re-apply System Proxy (Off -> On) ]` 动作行立即重应用系统代理。
+  - 修改 `core.*` / `api.*`：自动保存后置位 `savedNeedsRestart`，顶部常驻黄色横幅 `! Core config saved — restart core to apply (Settings > Core or Ctrl+R)`，同时在 `Core` 分组内提供可选的 `[ ↻ Rebuild & Restart Core ]` 动作行（并保留全局 `Ctrl+R`）。
+- **全分组动作行化与安全 Reset**：`Service`（Enable / Disable / Kickstart / Refresh）、`Updates`（Check mihomo / Upgrade via Homebrew / GeoData / Providers / Subscriptions）、`Files`（Create/Edit `Merge.yaml`）及各分组底部的 `Reset ... to Defaults` 均支持 `↑/↓` 选中 + `Enter` 执行；所有 Reset 动作均弹出 `confirmResetSettings` 二次确认框，**退役危险的裸 `u` 重置键**（`u` 仅在 `Updates` 分组触发 GeoData 更新）。
 
 ---
 

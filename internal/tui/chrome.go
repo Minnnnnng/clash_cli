@@ -153,20 +153,16 @@ func (m Model) renderHealthSummary(maxW int) string {
 }
 
 func (m Model) renderHeaderBannerLine(innerW int) string {
-	if m.settings.dirty {
-		msg := "! Unsaved Settings changes (Ctrl+S to save)"
-		if m.settings.needsRestart {
-			msg = "! Unsaved core settings (Ctrl+S to save, Ctrl+R to restart core)"
-		}
-		return m.theme.BannerWarn.Render(truncateVisual(msg, innerW))
-	}
 	if m.settings.savedNeedsRestart {
-		return m.theme.BannerWarn.Render(truncateVisual("! Core config updated — press Ctrl+R to rebuild & restart core", innerW))
+		return m.theme.BannerWarn.Render(truncateVisual("! Core config saved — restart core to apply (Settings > Core or Ctrl+R)", innerW))
+	}
+	if m.settings.dirty {
+		return m.theme.BannerWarn.Render(truncateVisual("! Settings auto-save failed — press Ctrl+S to retry", innerW))
 	}
 	return ""
 }
 
-func (m Model) renderTabBar(innerW int, _ bool) string {
+func (m Model) renderTabBar(innerW int, narrow bool) string {
 	type tabMeta struct {
 		tab  Tab
 		icon string
@@ -180,13 +176,19 @@ func (m Model) renderTabBar(innerW int, _ bool) string {
 		{TabSettings, m.icons.Settings, "Settings"},
 	}
 
+	fullMode := !narrow && innerW >= 64
 	fullStart, fullEnd := scrollWindow(int(m.activeTab), len(items), 3)
 
 	parts := make([]string, 0, len(items))
 	for i, it := range items {
-		label := it.icon
-		if i >= fullStart && i < fullEnd {
-			label = it.icon + " " + it.name
+		var label string
+		if fullMode {
+			label = fmt.Sprintf("%d %s %s", i+1, it.icon, it.name)
+		} else {
+			label = it.icon
+			if i >= fullStart && i < fullEnd {
+				label = it.icon + " " + it.name
+			}
 		}
 		if it.tab == m.activeTab {
 			if m.theme.NoColor {
@@ -225,7 +227,7 @@ func (m Model) renderFooter(width int) string {
 		}
 	}
 
-	hints := "[1-5/←/→/Tab]Tabs  [Ctrl+T]TUN  [Ctrl+R]Restart  [q]Quit"
+	hints := "[1-5/Tab]Tabs  [←/→]Pane  [Enter]Open  [Space]Actions  [q]Quit"
 	helpTag := "[?]Help"
 	hintPrefix := " " + hints
 	gap := width - lipgloss.Width(hintPrefix) - lipgloss.Width(helpTag) - 1
