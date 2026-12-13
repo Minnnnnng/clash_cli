@@ -13,7 +13,7 @@ Use `clashctl` non-interactive subcommands to inspect state, diagnose network is
    - Do **not** run `clashctl dashboard` (`dash` / `ui`), which launches a full-screen TUI.
    - Do **not** pass `-f` / `--follow` to `log`, or `-w` / `--watch` to `connections` / `traffic`; omit those flags to get a finite snapshot.
    - Do **not** run `clashctl boot` (hidden `launchd` internal entrypoint); use `start`, `stop`, `restart`, or `service`.
-2. **Prefer `--json` for read/query commands** — `version`, `status`, `doctor`, `nodes`, `test`, `mode`, `tun`, `service status`, `connections`, `traffic` (snapshot only, not `--watch`), `providers list`, `profile list|update|diff|backup`, and `config list|get|set|path` all support `--json`. Structured output avoids table-alignment parsing mistakes.
+2. **Prefer `--json` for read/query commands** — `version`, `status`, `doctor [--fix]`, `dns flush`, `log --autonomy`, `nodes`, `test`, `mode`, `tun`, `service status`, `connections`, `traffic` (snapshot only, not `--watch`), `providers list`, `profile list|update|interval|diff|backup`, and `config list|get|set|path` all support `--json`. Structured output avoids table-alignment parsing mistakes.
 3. **Use `clashctl config set` instead of editing YAML by hand** — `config set` validates ranges, enums, and socket path limits before writing `config.yaml` atomically.
 4. **Understand side effects before mutating**:
    - `clashctl stop` also disables `clashctl`-managed macOS system proxy entries.
@@ -33,13 +33,16 @@ Use `clashctl` non-interactive subcommands to inspect state, diagnose network is
    ```bash
    clashctl doctor --json
    ```
-3. Check recent core errors without streaming:
+3. Check recent core or autonomy audit logs without streaming:
    ```bash
    clashctl log -n 50 --level error
+   clashctl log --autonomy -n 50 --json
    ```
 4. Recover based on findings:
+   - Deterministic permissions / stale socket / dead-port proxy drift (never starts an offline core or overwrites active third-party proxies): `clashctl doctor --fix --json`.
+   - Stale FakeIP / DNS cache after switching networks: `clashctl dns flush --json`.
    - Core offline: `clashctl start` (or `clashctl restart` to rebuild/validate runtime config and restore system proxy).
-   - System proxy off: `clashctl on`.
+   - System proxy off: `clashctl on` (also restores `desired_proxy=on` for Proxy Guard).
    - `launchd` service issue: `clashctl service status` / `clashctl service restart`.
 
 ### Scenario 2: Node Selection, Latency Test & Mode/TUN Switching ("节点慢 / 切香港节点 / 开全局")
@@ -84,7 +87,7 @@ Use `clashctl` non-interactive subcommands to inspect state, diagnose network is
    ```bash
    clashctl config list --json
    ```
-2. Update validated keys (e.g. `core.log_level`, `core.mixed_port`, `proxy.bypass`, `subscription.proxy_mode`, `test.concurrency`, `ui.theme`):
+2. Update validated keys (e.g. `core.log_level`, `core.mixed_port`, `proxy.bypass`, `proxy.guard`, `proxy.guard_interval_sec`, `subscription.auto_update`, `subscription.update_interval_min`, `subscription.geo_auto_update`, `subscription.geo_update_interval_hours`, `subscription.proxy_mode`, `test.concurrency`, `ui.theme`):
    ```bash
    clashctl config set core.log_level debug --json
    clashctl config set proxy.bypass "127.0.0.1,localhost,*.local,*.corp"
@@ -99,9 +102,10 @@ Use `clashctl` non-interactive subcommands to inspect state, diagnose network is
    clashctl profile list --json
    clashctl profile backup
    ```
-2. Update one or all remote subscriptions (optionally override proxy mode `auto|direct|force`):
+2. Update one or all remote subscriptions (optionally override proxy mode `auto|direct|force`, or `--if-changed` to skip reload when unchanged) or configure per-profile auto-update interval:
    ```bash
-   clashctl profile update --all
+   clashctl profile update --all --if-changed --json
+   clashctl profile interval main 720 --json
    ```
 3. Verify what changed compared to the last backup:
    ```bash

@@ -7,7 +7,8 @@
 - **零运行时外部脚本依赖**：单二进制运行，不再依赖 `jq`、`curl`、`nc` 或 Bash 3.2。
 - **Unix Socket 控制面**：所有与 `mihomo` 的交互默认走 `~/.local/state/clashctl/mihomo.sock`（目录权限 `0700`，校验 macOS `sun_path < 104` 字节）。
 - **Clash Verge YAML 增强链兼容**：支持 `rules/proxies/groups`（`prepend` / `append` / `delete`）与 `Merge.yaml` 递归深合并及 `prepend-*/append-*`；不内嵌 JS 引擎，若检测到实质性 `Script.js` 会主动告警并阻断（可传 `--ignore-script` 跳过）。
-- **安全的 macOS 系统代理**：`off` 时仅关闭指向 `127.0.0.1:<mixed_port>` 的协议，绝不误伤其他代理软件。
+- **安全的 macOS 系统代理与 Guard 自愈**：`off` 时仅关闭指向 `127.0.0.1:<mixed_port>` 的协议，绝不误伤其他代理软件；`clashctl boot` 监督循环内置低开销 System Proxy Guard（`proxy.guard=true`），在尊重 `clashctl off` 用户意图的前提下自动修复切网/休眠漂移，并严格避让第三方活跃代理。
+- **低内存后台订阅自治**：复用 `clashctl boot` 单进程调度与 `os.Stat` 零分配热感知，到期后派生一次性短命子进程执行订阅拉取/校验/编译（无变更跳过备份与热重载，失败 `5m -> 15m -> 60m` 指数退避），独立写入 2 MiB 滚动审计日志 `autonomy.log`。
 - **统一的 `launchd` 托管**：通过内部 `clashctl boot` 包装器管理 `mihomo` 进程，支持开机自启、崩溃自动拉起与 `bootout` 异步等待。
 - **安全的订阅热更新**：带 Clash User-Agent 下载，直连失败可自动走本地代理重试，校验 `mihomo -t` 并创建快照备份（保留最近 10 份），热重载失败自动回滚。
 - **5-Key 极简交互式 TUI 与全量 `--json`**：内置 5-Tab Vim/5-Key 控制中心（`clashctl dashboard`），同时几乎所有非交互查询与操作命令支持 `--json` 结构化输出，便于脚本与 AI Agent 集成。
@@ -84,20 +85,22 @@ clashctl service enable
 | 命令 | 说明 |
 | --- | --- |
 | `clashctl profile list` | 查看已配置的 Profile、节点数与配额信息（支持 `--json`） |
-| `clashctl profile add <name> <url\|file> [--use]` | 新增远程订阅或本地配置文件 |
+| `clashctl profile add <name> <url\|file> [--use] [--interval <min>]` | 新增远程订阅或本地配置文件（可选设置单订阅自动更新间隔） |
 | `clashctl profile remove <name> [--force]` | 删除 Profile |
 | `clashctl profile use <name>` | 切换当前激活的 Profile 并热重载 |
-| `clashctl profile update [name] [--all] [--proxy auto\|direct\|force]` | 更新订阅、校验、备份并热重载（失败自动回滚，支持 `--json`） |
+| `clashctl profile update [name] [--all] [--if-changed] [--proxy auto\|direct\|force]` | 更新订阅、校验、备份并热重载（`--if-changed` 无变更跳过重载，失败自动回滚，支持 `--json`） |
+| `clashctl profile interval <name> [minutes\|default\|off]` | 查看或设置单个远程订阅的后台自动更新间隔（支持 `--json`） |
 | `clashctl profile diff [backup]` | 对比当前配置与上次备份的节点/策略组/规则变化（支持 `--json`） |
 | `clashctl profile backup [--list]` / `restore <name>` | 手动快照备份与回滚恢复（`backup` 与 `--list` 支持 `--json`） |
-| `clashctl config [list\|get\|set\|path]` | 检视、校验并原子更新 `config.yaml`（含 `ui.theme` 等全部键，支持 `--json`） |
+| `clashctl config [list\|get\|set\|path]` | 检视、校验并原子更新 `config.yaml`（含 `proxy.guard*`、`subscription.*`、`ui.theme` 等全部键，支持 `--json`） |
 | `clashctl providers list\|update [--type all\|proxy\|rule]` | 查看（支持 `--json`）或刷新 `proxy-providers` 与 `rule-providers` |
 
 ### 可观测性与诊断
 | 命令 | 说明 |
 | --- | --- |
-| `clashctl doctor` | 执行 12 项全链路自诊断并输出修复命令（支持 `--json`） |
-| `clashctl log [-f] [-n 50] [--level info] [--grep kw] [--file path]` | 查看历史日志或实时流式过滤日志 |
+| `clashctl doctor [--fix]` | 执行 12 项全链路自诊断，可选安全自愈（`0700` 权限、stale socket/pid、死端口代理漂移，支持 `--json`） |
+| `clashctl dns flush` | 清空 `mihomo` FakeIP 缓存并尽力刷新 macOS 用户态 DNS 缓存（支持 `--json`） |
+| `clashctl log [-f] [--autonomy] [-n 50] [--level info] [--grep kw] [--file path]` | 查看 `core.log` / `autonomy.log` 历史审计日志或实时流式过滤日志 |
 | `clashctl connections [--watch] [--sort traffic\|time\|host] [--wide]` | 查看（支持 `--json`）或实时监控活跃连接 |
 | `clashctl kill [<id> \| --domain <d> \| --all]` | 断开指定连接、域名连接或全部连接 |
 | `clashctl traffic [--watch]` | 查看当前上下行速率与累计流量（非 `--watch` 快照支持 `--json`） |
