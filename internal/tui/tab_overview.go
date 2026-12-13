@@ -63,6 +63,18 @@ func (m Model) handleOverviewKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			m.overview.doctorManual = true
 			m.setToast("Running 12-point health check...", toastInfo)
 			return m, tea.Batch(m.runDoctorCmdWith(m.overview.doctorRunID, true), m.syncSpinner())
+		case "f":
+			if m.overview.doctorLoading {
+				return m, nil
+			}
+			m.overview.doctorRunID++
+			m.overview.doctorRunning = true
+			m.overview.doctorLoading = true
+			m.setToast("Applying safe deterministic fixes...", toastInfo)
+			return m, tea.Batch(m.runDoctorFixCmd(m.overview.doctorRunID), m.syncSpinner())
+		case "F":
+			m.setToast("Flushing FakeIP & DNS cache...", toastInfo)
+			return m, m.flushDNSCmd()
 		}
 		return m, nil
 	}
@@ -76,6 +88,9 @@ func (m Model) handleOverviewKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m, m.cycleModeCmd()
 	case "t":
 		return m, m.toggleTunCmd()
+	case "F":
+		m.setToast("Flushing FakeIP & DNS cache...", toastInfo)
+		return m, m.flushDNSCmd()
 	case "r":
 		if !m.snap.Probing {
 			m.snap.Probing = true
@@ -122,14 +137,14 @@ func (m Model) renderDoctorSubpage(width, height int) string {
 
 	var title string
 	if m.overview.doctorLoading {
-		title = fmt.Sprintf("%s Overview > Doctor 12 Checks (%s Checking...)    [r]Rerun [←/Esc]Back",
+		title = fmt.Sprintf("%s Overview > Doctor 12 Checks (%s Checking...)    [f]Fix [F]FlushDNS [r]Rerun [←/Esc]Back",
 			m.icons.Doctor, m.spinner.Frame())
 	} else {
 		updatedHint := ""
 		if !m.overview.doctorLastRun.IsZero() {
 			updatedHint = "  Updated " + m.overview.doctorLastRun.Format("15:04:05")
 		}
-		title = fmt.Sprintf("%s Overview > Doctor 12 Checks (%d OK, %d Warn, %d Fail%s)    [r]Rerun [←/Esc]Back",
+		title = fmt.Sprintf("%s Overview > Doctor 12 Checks (%d OK, %d Warn, %d Fail%s)    [f]Fix [F]FlushDNS [r]Rerun [←/Esc]Back",
 			m.icons.Doctor, okCount, warnCount, failCount, updatedHint)
 	}
 

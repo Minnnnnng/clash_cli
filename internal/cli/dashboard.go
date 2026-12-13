@@ -55,6 +55,7 @@ func newDashboardCmd(app *App) *cobra.Command {
 				Config:            app.Config,
 				Paths:             app.Paths,
 				ResolveSelfBinary: resolveSelfBinary,
+				FlushSystemDNS:    app.FlushSystemDNS,
 				ValidateConfig: func(ctx context.Context, tmpPath string) error {
 					bin, err := config.ResolveBinary(app.Config.Core.Binary)
 					if err != nil {

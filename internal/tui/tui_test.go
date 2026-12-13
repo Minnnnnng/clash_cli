@@ -12,6 +12,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"clashctl/internal/autonomy"
 	"clashctl/internal/config"
 	"clashctl/internal/core"
 	"clashctl/internal/dashboard"
@@ -37,6 +38,7 @@ type mockMihomoClient struct {
 	killedAll   bool
 	proxyProviders map[string]mihomo.ProviderInfo
 	ruleProviders  map[string]mihomo.RuleProviderInfo
+	flushedFakeIP  int
 	logCancelCh    chan struct{}
 	logCtx         context.Context
 }
@@ -256,6 +258,12 @@ func (c *mockMihomoClient) RuleProviders(context.Context) (map[string]mihomo.Rul
 func (c *mockMihomoClient) UpdateProxyProvider(context.Context, string) error { return nil }
 func (c *mockMihomoClient) UpdateRuleProvider(context.Context, string) error  { return nil }
 func (c *mockMihomoClient) UpdateGeoData(context.Context) error          { return nil }
+func (c *mockMihomoClient) FlushFakeIP(context.Context) error {
+	c.mu.Lock()
+	c.flushedFakeIP++
+	c.mu.Unlock()
+	return nil
+}
 
 type mockSysProxy struct {
 	on      bool
@@ -370,13 +378,39 @@ func (p *mockProfileMgr) Remove(_ context.Context, name string, _ bool) error {
 	p.removed = name
 	return nil
 }
+func (p *mockProfileMgr) SetInterval(name string, intervalMin int) (*config.Profile, error) {
+	for i := range p.items {
+		if p.items[i].Name == name {
+			p.items[i].OptionIntervalMin = intervalMin
+			if intervalMin < 0 {
+				p.items[i].EffectiveIntervalMin = 0
+				p.items[i].IntervalSource = "off"
+			} else if intervalMin > 0 {
+				p.items[i].EffectiveIntervalMin = intervalMin
+				p.items[i].IntervalSource = "profile"
+			} else {
+				p.items[i].EffectiveIntervalMin = 1440
+				p.items[i].IntervalSource = "default"
+			}
+			return &config.Profile{Name: name, Type: p.items[i].Type, Option: config.ProfileOption{UpdateInterval: intervalMin}}, nil
+		}
+	}
+	return nil, fmt.Errorf("profile %q not found", name)
+}
 
 type mockDoctor struct {
-	results []doctor.CheckResult
+	results  []doctor.CheckResult
+	fixCalls int
+	fixes    []doctor.FixAction
 }
 
 func (d *mockDoctor) RunAll(context.Context) []doctor.CheckResult {
 	return d.results
+}
+
+func (d *mockDoctor) Fix(context.Context) ([]doctor.FixAction, []doctor.CheckResult) {
+	d.fixCalls++
+	return d.fixes, d.results
 }
 
 func newTestModel(t *testing.T) (Model, *mockMihomoClient, *mockSysProxy, *mockCore, *mockService, *mockProfileMgr) {
@@ -388,12 +422,14 @@ func newTestModel(t *testing.T) (Model, *mockMihomoClient, *mockSysProxy, *mockC
 		BackupsDir:    filepath.Join(tmpDir, "config", "backups"),
 		ConfigFile:    filepath.Join(tmpDir, "config", "config.yaml"),
 		ProfilesFile:  filepath.Join(tmpDir, "config", "profiles.yaml"),
-		StateDir:      filepath.Join(tmpDir, "state"),
-		RuntimeDir:    filepath.Join(tmpDir, "state", "runtime"),
-		RuntimeConfig: filepath.Join(tmpDir, "state", "runtime", "config.yaml"),
-		SocketPath:    "/tmp/clashctl-tui-test.sock",
-		LogsDir:       filepath.Join(tmpDir, "state", "logs"),
-		CoreLog:       filepath.Join(tmpDir, "state", "logs", "core.log"),
+		StateDir:          filepath.Join(tmpDir, "state"),
+		RuntimeDir:        filepath.Join(tmpDir, "state", "runtime"),
+		RuntimeConfig:     filepath.Join(tmpDir, "state", "runtime", "config.yaml"),
+		SocketPath:        "/tmp/clashctl-tui-test.sock",
+		AutonomyStateFile: filepath.Join(tmpDir, "state", "autonomy.json"),
+		LogsDir:           filepath.Join(tmpDir, "state", "logs"),
+		CoreLog:           filepath.Join(tmpDir, "state", "logs", "core.log"),
+		AutonomyLog:       filepath.Join(tmpDir, "state", "logs", "autonomy.log"),
 	}
 	_ = os.MkdirAll(paths.ProfilesDir, 0o755)
 	_ = os.WriteFile(filepath.Join(paths.ProfilesDir, "main.yaml"), []byte("proxies:\n  - name: HK-01\nrules:\n  - MATCH,Proxy\n"), 0o600)
@@ -1777,5 +1813,79 @@ func TestSettingsUpdatesShowsClashctlVersion(t *testing.T) {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected Settings -> Updates view to contain %q, got:\n%s", want, view)
 		}
+	}
+}
+
+func TestTUIAutonomyDoctorFixFlushDNSIntervalAndDesiredProxy(t *testing.T) {
+	m, client, _, _, _, profMgr := newTestModel(t)
+	m.snap.SysProxyOn = true
+	m.deps.FlushSystemDNS = func(context.Context) error { return nil }
+	if doc, ok := m.deps.Doctor.(*mockDoctor); ok {
+		doc.fixes = []doctor.FixAction{{Target: "state dir", Status: "fixed", Detail: "chmod 0755 -> 0700"}}
+	}
+
+	// 1. Overview [p] updates desired_proxy in autonomy.json.
+	m, cmd := sendKey(m, "p")
+	m = applyCmdResult(m, cmd())
+	st, err := autonomy.LoadState(m.deps.Paths.AutonomyStateFile)
+	if err != nil || st.DesiredProxy != autonomy.DesiredProxyOff {
+		t.Fatalf("expected desired_proxy=off after [p], got %+v (err=%v)", st, err)
+	}
+
+	// 2. Overview -> Doctor [f] runs Doctor.Fix and [F] flushes FakeIP/DNS.
+	m, cmd = sendKey(m, "d")
+	if cmd != nil {
+		m = applyCmdResult(m, cmd())
+	}
+	m, cmd = sendKey(m, "f")
+	if cmd == nil {
+		t.Fatal("expected runDoctorFixCmd on 'f'")
+	}
+	m = applyCmdResult(m, cmd())
+	if doc := m.deps.Doctor.(*mockDoctor); doc.fixCalls != 1 {
+		t.Fatalf("expected Doctor.Fix called once, got %d", doc.fixCalls)
+	}
+	if !strings.Contains(m.toast.text, "1 fixed") {
+		t.Fatalf("expected doctor fix toast, got %q", m.toast.text)
+	}
+
+	m, cmd = sendKey(m, "F")
+	m = applyCmdResult(m, cmd())
+	if client.flushedFakeIP != 1 {
+		t.Fatalf("expected FlushFakeIP called once, got %d", client.flushedFakeIP)
+	}
+
+	// 3. Profiles [i] opens interval modal and saves interval via SetInterval.
+	m, _ = sendKey(m, "esc") // exit Doctor subpage
+	m, cmd = sendKey(m, "3")
+	if cmd != nil {
+		m = applyCmdResult(m, cmd())
+	}
+	m, _ = sendKey(m, "i")
+	if m.modal.kind != modalTextEdit || m.modal.editFieldID != "profile.interval:main" {
+		t.Fatalf("expected modalTextEdit for profile.interval:main, got %+v", m.modal)
+	}
+	m.modal.editInput.SetValue("90")
+	m, cmd = sendKey(m, "enter")
+	m = applyCmdResult(m, cmd())
+	if profMgr.items[0].OptionIntervalMin != 90 {
+		t.Fatalf("expected OptionIntervalMin=90, got %d", profMgr.items[0].OptionIntervalMin)
+	}
+
+	// 4. Settings -> Proxy toggles proxy.guard (index 4) and saves to config.yaml.
+	m, cmd = sendKey(m, "5")
+	if cmd != nil {
+		m = applyCmdResult(m, cmd())
+	}
+	m, _ = sendKey(m, "down")  // catProxy
+	m, _ = sendKey(m, "right") // paneRight
+	for i := 0; i < 4; i++ {
+		m, _ = sendKey(m, "down")
+	}
+	beforeGuard := m.settings.working.Proxy.Guard
+	m, cmd = sendKey(m, " ")
+	m = applyCmdResult(m, cmd())
+	if m.settings.working.Proxy.Guard == beforeGuard {
+		t.Fatalf("expected proxy.guard toggled")
 	}
 }

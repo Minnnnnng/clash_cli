@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"clashctl/internal/autonomy"
 	"clashctl/internal/config"
 	"clashctl/internal/core"
 	"clashctl/internal/dashboard"
@@ -177,6 +178,7 @@ type Deps struct {
 	EditorCmd         func(path string) *exec.Cmd
 	CheckMihomoLatest func(ctx context.Context) (version string, source string, err error)
 	UpgradeMihomo     func(ctx context.Context) error
+	FlushSystemDNS    func(ctx context.Context) error
 }
 
 type metricsTickMsg time.Time
@@ -210,10 +212,12 @@ type probeResultsMsg struct {
 }
 
 type doctorResultsMsg struct {
-	runID   int
-	manual  bool
-	at      time.Time
-	results []doctor.CheckResult
+	runID      int
+	manual     bool
+	at         time.Time
+	results    []doctor.CheckResult
+	fixSummary string
+	fixKind    toastKind
 }
 
 type actionResultMsg struct {
@@ -482,6 +486,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.snap.Doctor = dashboard.SummarizeDoctor(msg.results)
 		m.syncSpinner()
+		if msg.fixSummary != "" {
+			return m, m.setToastCmd(msg.fixSummary, msg.fixKind)
+		}
 		if wasManual {
 			if len(msg.results) == 0 {
 				return m, m.setToastCmd("Doctor returned no results (not configured)", toastWarn)
@@ -943,8 +950,93 @@ func (m Model) runDoctorCmdWith(runID int, manual bool) tea.Cmd {
 	}
 }
 
+type doctorFixer interface {
+	Fix(ctx context.Context) ([]doctor.FixAction, []doctor.CheckResult)
+}
+
+func (m Model) runDoctorFixCmd(runID int) tea.Cmd {
+	ctx := m.ctx
+	doc := m.deps.Doctor
+	return func() tea.Msg {
+		if doc == nil {
+			return doctorResultsMsg{
+				runID:      runID,
+				at:         time.Now(),
+				fixSummary: "Doctor unavailable",
+				fixKind:    toastWarn,
+			}
+		}
+		fixer, ok := doc.(doctorFixer)
+		if !ok {
+			callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
+			return doctorResultsMsg{
+				runID:      runID,
+				at:         time.Now(),
+				results:    doc.RunAll(callCtx),
+				fixSummary: "Doctor auto-fix unavailable",
+				fixKind:    toastWarn,
+			}
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
+		fixes, results := fixer.Fix(callCtx)
+		var fixed, skipped, failed int
+		for _, fx := range fixes {
+			switch fx.Status {
+			case "fixed":
+				fixed++
+			case "skipped":
+				skipped++
+			default:
+				failed++
+			}
+		}
+		summary := fmt.Sprintf("Doctor fix: %d fixed, %d skipped", fixed, skipped)
+		kind := toastSuccess
+		if failed > 0 {
+			summary = fmt.Sprintf("Doctor fix: %d fixed, %d skipped, %d failed", fixed, skipped, failed)
+			kind = toastWarn
+		} else if len(fixes) == 0 {
+			summary = "Doctor fix: nothing needed"
+		} else if fixed == 0 && skipped > 0 {
+			kind = toastWarn
+		}
+		return doctorResultsMsg{
+			runID:      runID,
+			at:         time.Now(),
+			results:    results,
+			fixSummary: summary,
+			fixKind:    kind,
+		}
+	}
+}
+
+func (m Model) flushDNSCmd() tea.Cmd {
+	client := m.deps.Client
+	flushSys := m.deps.FlushSystemDNS
+	ctx := m.ctx
+	return func() tea.Msg {
+		if client == nil {
+			return actionResultMsg{toast: "mihomo client unavailable", kind: toastErr}
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := client.FlushFakeIP(callCtx); err != nil {
+			return actionResultMsg{toast: "Flush FakeIP failed: " + err.Error(), kind: toastErr}
+		}
+		if flushSys != nil {
+			if err := flushSys(callCtx); err != nil {
+				return actionResultMsg{toast: "Flushed FakeIP (macOS DNS warn: " + err.Error() + ")", kind: toastWarn}
+			}
+		}
+		return actionResultMsg{toast: "Flushed FakeIP & macOS DNS cache", kind: toastSuccess}
+	}
+}
+
 func (m Model) toggleSysProxyCmd() tea.Cmd {
 	sys := m.deps.SysProxy
+	statePath := m.deps.Paths.AutonomyStateFile
 	currentlyOn := m.snap.SysProxyOn
 	ctx := m.ctx
 	return func() tea.Msg {
@@ -958,12 +1050,14 @@ func (m Model) toggleSysProxyCmd() tea.Cmd {
 			if err != nil {
 				return actionResultMsg{toast: "Disable SysProxy failed: " + err.Error(), kind: toastErr}
 			}
+			_ = autonomy.SetDesiredProxy(statePath, false)
 			return actionResultMsg{toast: fmt.Sprintf("SysProxy OFF (%s)", strings.Join(svcs, ", ")), kind: toastSuccess, refreshFast: true}
 		}
 		svcs, err := sys.On(callCtx)
 		if err != nil {
 			return actionResultMsg{toast: "Enable SysProxy failed: " + err.Error(), kind: toastErr}
 		}
+		_ = autonomy.SetDesiredProxy(statePath, true)
 		return actionResultMsg{toast: fmt.Sprintf("SysProxy ON (%s)", strings.Join(svcs, ", ")), kind: toastSuccess, refreshFast: true}
 	}
 }
