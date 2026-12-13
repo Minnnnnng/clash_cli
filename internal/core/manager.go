@@ -1,9 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -13,15 +16,19 @@ import (
 	"syscall"
 	"time"
 
+	"clashctl/internal/autonomy"
 	"clashctl/internal/config"
+	"clashctl/internal/sysproxy"
 )
 
 const (
-	defaultBootTimeout  = 15 * time.Second
-	defaultStartTimeout = 10 * time.Second
-	defaultGracePeriod  = 5 * time.Second
-	defaultPollInterval = 100 * time.Millisecond
-	maxCoreLogBytes     = 10 << 20
+	defaultBootTimeout      = 15 * time.Second
+	defaultStartTimeout     = 10 * time.Second
+	defaultGracePeriod      = 5 * time.Second
+	defaultPollInterval     = 100 * time.Millisecond
+	defaultAutonomyTick     = 5 * time.Second
+	subUpdateProcessTimeout = 2 * time.Minute
+	maxCoreLogBytes         = 10 << 20
 )
 
 // Manager orchestrates mihomo core lifecycle operations (boot, start, stop, restart, status).
@@ -37,6 +44,7 @@ type Manager struct {
 	startTimeout time.Duration
 	gracePeriod  time.Duration
 	pollInterval time.Duration
+	autonomyDeps AutonomyDeps
 
 	checkPortConflictFn func(ctx context.Context, port int) (*PortOwner, error)
 	isPortOpenFn        func(ctx context.Context, port int) bool
@@ -69,6 +77,11 @@ func NewManager(
 		cleanStaleSocketFn:  CleanStaleSocket,
 		findProcessOwnerFn:  FindProcessOwner,
 	}
+}
+
+// SetAutonomyDeps configures optional background autonomy callbacks for Boot.
+func (m *Manager) SetAutonomyDeps(deps AutonomyDeps) {
+	m.autonomyDeps = deps
 }
 
 // Boot runs mihomo in the foreground as the launchd entrypoint ("clashctl boot"),
@@ -148,6 +161,32 @@ readyLoop:
 		}
 	}
 
+	if m.paths.AutonomyStateFile != "" {
+		_ = autonomy.UpdateState(m.paths.AutonomyStateFile, func(st *autonomy.State) {
+			st.SupervisorPID = os.Getpid()
+			if m.cfg.Proxy.Enabled {
+				st.DesiredProxy = autonomy.DesiredProxyOn
+			} else {
+				st.DesiredProxy = autonomy.DesiredProxyOff
+			}
+		})
+		defer func() {
+			_ = autonomy.UpdateState(m.paths.AutonomyStateFile, func(st *autonomy.State) {
+				if st.SupervisorPID == os.Getpid() {
+					st.SupervisorPID = 0
+				}
+			})
+		}()
+	}
+
+	sched := m.newAutonomyScheduler()
+	tickInterval := m.autonomyDeps.TickInterval
+	if tickInterval <= 0 {
+		tickInterval = defaultAutonomyTick
+	}
+	autonomyTicker := time.NewTicker(tickInterval)
+	defer autonomyTicker.Stop()
+
 	for {
 		select {
 		case err := <-waitCh:
@@ -156,8 +195,117 @@ readyLoop:
 			return terminateChild(cmd, waitCh, sig, m.gracePeriod)
 		case <-ctx.Done():
 			return terminateChild(cmd, waitCh, syscall.SIGTERM, m.gracePeriod)
+		case <-autonomyTicker.C:
+			if sched != nil {
+				sched.Step(ctx)
+			}
 		}
 	}
+}
+
+func (m *Manager) newAutonomyScheduler() *autonomy.Scheduler {
+	if m.paths.AutonomyStateFile == "" && m.paths.ConfigFile == "" {
+		return nil
+	}
+	logger := autonomy.NewLogger(m.paths.AutonomyLog)
+	cache := autonomy.NewConfigCache(m.paths, m.cfg, logger)
+
+	guardFn := m.autonomyDeps.GuardFn
+	if guardFn == nil && m.proxy != nil {
+		guardFn = func(ctx context.Context, proxyCfg config.ProxyConfig, mixedPort int) ([]string, map[string]string, error) {
+			return sysproxy.NewManager(proxyCfg, mixedPort, nil).GuardInspectAndHeal(ctx)
+		}
+	}
+
+	subUpdater := m.autonomyDeps.SubUpdater
+	if subUpdater == nil {
+		subUpdater = m.runSubprocessProfileUpdate
+	}
+
+	return &autonomy.Scheduler{
+		Paths:       m.paths,
+		Cache:       cache,
+		Logger:      logger,
+		IsCoreReady: m.isReady,
+		GuardFn:     guardFn,
+		SubUpdater:  subUpdater,
+		GeoUpdater:  m.autonomyDeps.GeoUpdater,
+	}
+}
+
+func (m *Manager) runSubprocessProfileUpdate(ctx context.Context, profileName string) (string, error) {
+	selfExe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("resolve executable for subprocess update: %w", err)
+	}
+	args := make([]string, 0, 8)
+	if strings.TrimSpace(m.paths.ConfigFile) != "" {
+		args = append(args, "--config", m.paths.ConfigFile)
+	}
+	args = append(args, "profile", "update", profileName, "--if-changed", "--json")
+
+	subCtx, cancel := context.WithTimeout(ctx, subUpdateProcessTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(subCtx, selfExe, args...)
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout = &limitedWriter{w: &stdoutBuf, remain: 64 * 1024}
+	cmd.Stderr = &limitedWriter{w: &stderrBuf, remain: 4 * 1024}
+
+	runErr := cmd.Run()
+	var parsed struct {
+		Results []struct {
+			Unchanged bool `json:"unchanged"`
+			Reloaded  bool `json:"reloaded"`
+		} `json:"results"`
+		Error string `json:"error"`
+	}
+	if stdoutBuf.Len() > 0 {
+		_ = json.Unmarshal(stdoutBuf.Bytes(), &parsed)
+	}
+	if runErr != nil {
+		if parsed.Error != "" {
+			return "", errors.New(parsed.Error)
+		}
+		if errTail := strings.TrimSpace(stderrBuf.String()); errTail != "" {
+			return "", fmt.Errorf("%w: %s", runErr, errTail)
+		}
+		return "", runErr
+	}
+	if parsed.Error != "" {
+		return "", errors.New(parsed.Error)
+	}
+	if len(parsed.Results) > 0 {
+		if parsed.Results[0].Unchanged {
+			return "unchanged", nil
+		}
+		if parsed.Results[0].Reloaded {
+			return "reloaded", nil
+		}
+		return "saved", nil
+	}
+	return "updated", nil
+}
+
+type limitedWriter struct {
+	w      io.Writer
+	remain int64
+}
+
+func (l *limitedWriter) Write(p []byte) (int, error) {
+	origLen := len(p)
+	if l.remain <= 0 {
+		return origLen, nil
+	}
+	if int64(len(p)) > l.remain {
+		p = p[:l.remain]
+	}
+	n, err := l.w.Write(p)
+	l.remain -= int64(n)
+	if err != nil {
+		return n, err
+	}
+	return origLen, nil
 }
 
 // Start ensures the mihomo core is running via launchd if configured, or as a detached
@@ -251,6 +399,7 @@ func (m *Manager) Start(ctx context.Context) error {
 		if _, err := m.proxy.On(ctx); err != nil {
 			return fmt.Errorf("enable system proxy: %w", err)
 		}
+		_ = autonomy.SetDesiredProxy(m.paths.AutonomyStateFile, true)
 	}
 	return nil
 }
@@ -331,6 +480,7 @@ func (m *Manager) Restart(ctx context.Context) error {
 			if _, err := m.proxy.On(ctx); err != nil {
 				return fmt.Errorf("restore system proxy: %w", err)
 			}
+			_ = autonomy.SetDesiredProxy(m.paths.AutonomyStateFile, true)
 		}
 	}
 	return nil

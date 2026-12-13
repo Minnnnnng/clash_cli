@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"clashctl/internal/autonomy"
 	"clashctl/internal/config"
 )
 
@@ -707,5 +708,105 @@ func TestManager_BootBuildsConfig_And_LogRotation_And_StopDirectWaitReady(t *tes
 	}
 	if _, err := os.Stat(sockPath); !os.IsNotExist(err) {
 		t.Fatalf("expected stale socket removed after StopDirect")
+	}
+}
+
+func TestManager_BootAutonomyLoopAndSupervisorPID(t *testing.T) {
+	sockPath := tempSocketPath(t)
+	binDir := t.TempDir()
+	bin := writeHelperWrapper(t, binDir, sockPath)
+
+	paths, cfg := newTestPathsAndConfig(t, 7897, sockPath, bin)
+	cfg.Proxy.Enabled = true
+	cfg.Proxy.Guard = true
+	cfg.Proxy.GuardIntervalSec = 5
+	cfg.Subscription.AutoUpdate = true
+	cfg.Subscription.UpdateIntervalMin = 60
+	if err := config.SaveConfig(paths.ConfigFile, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveProfiles(paths.ProfilesFile, &config.ProfilesFile{
+		Current: "sub",
+		Profiles: []config.Profile{
+			{Name: "sub", Type: "remote", URL: "https://example.com/sub", File: "sub.yaml", Updated: 0},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	api := &fileMarkerAPIClient{sockPath: sockPath, version: "v1.18.10"}
+	proxy := &fakeProxy{}
+	mgr := NewManager(cfg, paths, api, nil, proxy, nil)
+	mgr.bootTimeout = 5 * time.Second
+	mgr.startTimeout = 3 * time.Second
+	mgr.gracePeriod = 2 * time.Second
+	mgr.pollInterval = 20 * time.Millisecond
+	mgr.isPortOpenFn = func(context.Context, int) bool { return fileExists(sockPath) }
+
+	var mu sync.Mutex
+	var guardCalls int
+	var subCalls []string
+	mgr.SetAutonomyDeps(AutonomyDeps{
+		TickInterval: 20 * time.Millisecond,
+		GuardFn: func(context.Context, config.ProxyConfig, int) ([]string, map[string]string, error) {
+			mu.Lock()
+			guardCalls++
+			mu.Unlock()
+			return []string{"Wi-Fi"}, nil, nil
+		},
+		SubUpdater: func(_ context.Context, name string) (string, error) {
+			mu.Lock()
+			subCalls = append(subCalls, name)
+			mu.Unlock()
+			return "unchanged", nil
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() { errCh <- mgr.Boot(ctx) }()
+
+	if err := mgr.WaitReady(context.Background()); err != nil {
+		cancel()
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		g, s := guardCalls, len(subCalls)
+		mu.Unlock()
+		if g >= 1 && s >= 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	stDuring, err := autonomy.LoadState(paths.AutonomyStateFile)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	if stDuring.SupervisorPID != os.Getpid() || stDuring.DesiredProxy != autonomy.DesiredProxyOn {
+		cancel()
+		t.Fatalf("unexpected live autonomy state: %+v", stDuring)
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("Boot exit error: %v", err)
+	}
+
+	stAfter, err := autonomy.LoadState(paths.AutonomyStateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stAfter.SupervisorPID != 0 {
+		t.Fatalf("expected SupervisorPID cleared on Boot exit, got %d", stAfter.SupervisorPID)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if guardCalls == 0 || len(subCalls) != 1 || subCalls[0] != "sub" {
+		t.Fatalf("unexpected autonomy calls: guard=%d sub=%v", guardCalls, subCalls)
 	}
 }
