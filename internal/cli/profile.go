@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,11 +43,21 @@ func newProfileCmd(app *App) *cobra.Command {
 
 	var addUse bool
 	var addProxy string
+	var addInterval int
 	addCmd := &cobra.Command{
 		Use:   "add <name> <url|file>",
 		Short: "Add a remote subscription URL or local Clash YAML file as a profile",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if addInterval != 0 {
+				if err := config.ValidateProfileIntervalMin(addInterval); err != nil {
+					return err
+				}
+				lowerSrc := strings.ToLower(strings.TrimSpace(args[1]))
+				if !strings.HasPrefix(lowerSrc, "http://") && !strings.HasPrefix(lowerSrc, "https://") {
+					return fmt.Errorf("--interval is only supported for remote subscription URLs")
+				}
+			}
 			mgr := newProfileManager(cmd.Context(), app)
 			p, err := mgr.Add(cmd.Context(), args[0], args[1], addUse, profile.DownloadOptions{
 				ProxyMode: addProxy,
@@ -54,12 +65,20 @@ func newProfileCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if addInterval != 0 {
+				if updated, err := mgr.SetInterval(p.Name, addInterval); err == nil {
+					p = updated
+				} else {
+					return err
+				}
+			}
 			fmt.Fprintf(app.Out, "added profile %q (%s -> %s)\n", p.Name, p.Type, p.File)
 			return nil
 		},
 	}
 	addCmd.Flags().BoolVar(&addUse, "use", false, "set the newly added profile as active")
 	addCmd.Flags().StringVar(&addProxy, "proxy", "", "subscription download proxy mode (auto|direct|force)")
+	addCmd.Flags().IntVar(&addInterval, "interval", 0, "auto-update interval in minutes (-1 to disable, 0 for global default, 15..43200)")
 
 	var removeForce bool
 	removeCmd := &cobra.Command{
@@ -113,6 +132,10 @@ func newProfileCmd(app *App) *cobra.Command {
 					src = it.URL
 				}
 				fmt.Fprintf(app.Out, "%s %s %-8s %-19s %6d  %s\n", mark, nameDisp, it.Type, updated, it.Nodes, src)
+				if it.Type == "remote" {
+					autoDesc := formatIntervalPolicy(it.EffectiveIntervalMin, it.IntervalSource)
+					fmt.Fprintf(app.Out, "  %s\n", app.Style.Dim("auto-update: "+autoDesc))
+				}
 				if it.Extra.Total > 0 {
 					used := it.Extra.Upload + it.Extra.Download
 					exp := "-"
@@ -147,6 +170,7 @@ func newProfileCmd(app *App) *cobra.Command {
 		updateAll          bool
 		updateProxy        string
 		updateIgnoreScript bool
+		updateIfChanged    bool
 	)
 	updateCmd := &cobra.Command{
 		Use:   "update [name]",
@@ -155,8 +179,9 @@ func newProfileCmd(app *App) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mgr := newProfileManager(cmd.Context(), app)
 			opts := profile.UpdateOptions{
-				ProxyMode:    updateProxy,
-				IgnoreScript: updateIgnoreScript,
+				ProxyMode:       updateProxy,
+				IgnoreScript:    updateIgnoreScript,
+				SkipIfUnchanged: updateIfChanged,
 			}
 			var (
 				results   []*profile.UpdateResult
@@ -181,6 +206,7 @@ func newProfileCmd(app *App) *cobra.Command {
 					OldNodes   int      `json:"old_nodes"`
 					NewNodes   int      `json:"new_nodes"`
 					Reloaded   bool     `json:"reloaded"`
+					Unchanged  bool     `json:"unchanged"`
 					UsedProxy  bool     `json:"used_proxy"`
 					BackupName string   `json:"backup_name"`
 					Warnings   []string `json:"warnings"`
@@ -196,6 +222,7 @@ func newProfileCmd(app *App) *cobra.Command {
 						OldNodes:   r.OldNodes,
 						NewNodes:   r.NewNodes,
 						Reloaded:   r.Reloaded,
+						Unchanged:  r.Unchanged,
 						UsedProxy:  r.UsedProxy,
 						BackupName: r.BackupName,
 						Warnings:   warnings,
@@ -217,12 +244,17 @@ func newProfileCmd(app *App) *cobra.Command {
 				if r.UsedProxy {
 					proxyNote = " (via proxy)"
 				}
-				reloadNote := "saved (core not running)"
-				if r.Reloaded {
-					reloadNote = "reloaded"
+				if r.Unchanged {
+					fmt.Fprintf(app.Out, "profile %s: unchanged (%d nodes)%s\n",
+						app.Style.Green(r.Name), r.NewNodes, proxyNote)
+				} else {
+					reloadNote := "saved (core not running)"
+					if r.Reloaded {
+						reloadNote = "reloaded"
+					}
+					fmt.Fprintf(app.Out, "profile %s: nodes %d -> %d, %s%s [backup: %s]\n",
+						app.Style.Green(r.Name), r.OldNodes, r.NewNodes, reloadNote, proxyNote, r.BackupName)
 				}
-				fmt.Fprintf(app.Out, "profile %s: nodes %d -> %d, %s%s [backup: %s]\n",
-					app.Style.Green(r.Name), r.OldNodes, r.NewNodes, reloadNote, proxyNote, r.BackupName)
 				for _, w := range r.Warnings {
 					fmt.Fprintf(app.ErrOut, "%s %s\n", app.Style.Yellow("WARN:"), w)
 				}
@@ -233,6 +265,7 @@ func newProfileCmd(app *App) *cobra.Command {
 	updateCmd.Flags().BoolVar(&updateAll, "all", false, "update all remote profiles")
 	updateCmd.Flags().StringVar(&updateProxy, "proxy", "", "download proxy mode (auto|direct|force)")
 	updateCmd.Flags().BoolVar(&updateIgnoreScript, "ignore-script", false, "proceed while ignoring non-trivial Script.js")
+	updateCmd.Flags().BoolVar(&updateIfChanged, "if-changed", false, "skip backup and core reload when downloaded and compiled configs are unchanged")
 
 	var diffProfileName string
 	diffCmd := &cobra.Command{
@@ -379,8 +412,97 @@ func newProfileCmd(app *App) *cobra.Command {
 		},
 	}
 
-	cmd.AddCommand(addCmd, removeCmd, listCmd, useCmd, updateCmd, diffCmd, backupCmd, restoreCmd)
+	intervalCmd := &cobra.Command{
+		Use:   "interval <name> [minutes|default|off]",
+		Short: "Inspect or configure background auto-update interval for a remote profile",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			mgr := newProfileManager(cmd.Context(), app)
+			if len(args) == 2 {
+				val, err := parseProfileIntervalArg(args[1])
+				if err != nil {
+					return err
+				}
+				p, err := mgr.SetInterval(args[0], val)
+				if err != nil {
+					return err
+				}
+				effMin, src, enabled := p.EffectiveUpdateIntervalMin(app.Config.Subscription)
+				if app.JSON {
+					return app.writeJSON(map[string]any{
+						"name":                   p.Name,
+						"type":                   p.Type,
+						"option_interval_min":    p.Option.UpdateInterval,
+						"effective_interval_min": effMin,
+						"source":                 src,
+						"enabled":                enabled,
+					})
+				}
+				fmt.Fprintf(app.Out, "profile %s auto-update -> %s\n", app.Style.Green(p.Name), formatIntervalPolicy(effMin, src))
+				return nil
+			}
+
+			pf, err := config.LoadProfiles(app.Paths.ProfilesFile)
+			if err != nil {
+				return err
+			}
+			p, idx := pf.Find(args[0])
+			if idx < 0 {
+				return fmt.Errorf("profile %q not found", args[0])
+			}
+			effMin, src, enabled := p.EffectiveUpdateIntervalMin(app.Config.Subscription)
+			if app.JSON {
+				return app.writeJSON(map[string]any{
+					"name":                   p.Name,
+					"type":                   p.Type,
+					"option_interval_min":    p.Option.UpdateInterval,
+					"effective_interval_min": effMin,
+					"source":                 src,
+					"enabled":                enabled,
+				})
+			}
+			fmt.Fprintf(app.Out, "profile %s: %s (option.update_interval=%d)\n", p.Name, formatIntervalPolicy(effMin, src), p.Option.UpdateInterval)
+			return nil
+		},
+	}
+
+	cmd.AddCommand(addCmd, removeCmd, listCmd, useCmd, updateCmd, intervalCmd, diffCmd, backupCmd, restoreCmd)
 	return cmd
+}
+
+func parseProfileIntervalArg(raw string) (int, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "default", "global":
+		return 0, nil
+	case "off", "disable", "disabled":
+		return -1, nil
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, fmt.Errorf("invalid interval %q (use minutes 15..43200, 'default', or 'off')", raw)
+	}
+	if err := config.ValidateProfileIntervalMin(v); err != nil {
+		return 0, err
+	}
+	return v, nil
+}
+
+func formatIntervalPolicy(effMin int, source string) string {
+	switch source {
+	case "local":
+		return "n/a (local)"
+	case "global-off":
+		return "off (global disabled)"
+	case "off":
+		return "off"
+	case "default":
+		return fmt.Sprintf("%dm (default)", effMin)
+	case "profile":
+		return fmt.Sprintf("%dm", effMin)
+	default:
+		return fmt.Sprintf("%dm", effMin)
+	}
 }
 
 func nonNilStrings(in []string) []string {
