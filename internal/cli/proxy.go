@@ -53,11 +53,15 @@ func newOffCmd(app *App) *cobra.Command {
 }
 
 func newStatusCmd(app *App) *cobra.Command {
-	return &cobra.Command{
+	var oneline bool
+	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show system proxy, core mode/TUN, and active proxy group selections",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if oneline {
+				return runStatusOneline(cmd, app)
+			}
 			statuses, proxyErr := app.SysProxy.Status(cmd.Context())
 			ver, verErr := app.Client.Version(cmd.Context())
 			autonomySt, _ := autonomy.LoadState(app.Paths.AutonomyStateFile)
@@ -198,6 +202,35 @@ func newStatusCmd(app *App) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&oneline, "oneline", false, "output a compact single-line summary for status bars (SketchyBar/SwiftBar/tmux)")
+	return cmd
+}
+
+func runStatusOneline(cmd *cobra.Command, app *App) error {
+	ver, verErr := app.Client.Version(cmd.Context())
+	if verErr != nil || ver == nil {
+		fmt.Fprintln(app.Out, "clashctl: down")
+		return nil
+	}
+	cfgResp, err := app.Client.Configs(cmd.Context())
+	if err != nil {
+		fmt.Fprintf(app.Out, "clashctl: up (mode:? port:%d)\n", app.Config.Core.MixedPort)
+		return nil
+	}
+	node := "-"
+	if proxies, pErr := app.Client.Proxies(cmd.Context()); pErr == nil && proxies != nil {
+		if g := mihomo.DefaultGroup(proxies); g != "" {
+			if now := proxies.Proxies[g].Now; now != "" {
+				node = now
+			}
+		}
+	}
+	tunState := "off"
+	if cfgResp.Tun.Enable {
+		tunState = "on"
+	}
+	fmt.Fprintf(app.Out, "%s · %s · %d · tun:%s\n", node, cfgResp.Mode, app.Config.Core.MixedPort, tunState)
+	return nil
 }
 
 func buildAutonomyStatusJSON(app *App, st *autonomy.State) map[string]any {

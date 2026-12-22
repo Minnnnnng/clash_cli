@@ -23,6 +23,8 @@ type Paths struct {
 	SocketPath        string
 	PIDFile           string
 	AutonomyStateFile string
+	DNSBackupFile     string
+	RulesPatchFile    string
 	LogsDir           string
 	CoreLog           string
 	AutonomyLog       string
@@ -57,6 +59,8 @@ func PathsFromHome(home string) Paths {
 		SocketPath:        filepath.Join(stateDir, "mihomo.sock"),
 		PIDFile:           filepath.Join(stateDir, "core.pid"),
 		AutonomyStateFile: filepath.Join(stateDir, "autonomy.json"),
+		DNSBackupFile:     filepath.Join(stateDir, "dns-backup.json"),
+		RulesPatchFile:    filepath.Join(cfgDir, "profiles", "clashctl-rules.yaml"),
 		LogsDir:           logsDir,
 		CoreLog:           filepath.Join(logsDir, "core.log"),
 		AutonomyLog:       filepath.Join(logsDir, "autonomy.log"),
@@ -109,6 +113,15 @@ func (p Paths) PlistPathForLabel(label string) string {
 		return trimmed + ".plist"
 	}
 	return filepath.Join(dir, trimmed+".plist")
+}
+
+// SystemPlistPathForLabel returns the LaunchDaemon plist path under /Library/LaunchDaemons.
+func (p Paths) SystemPlistPathForLabel(label string) string {
+	trimmed := strings.TrimSpace(label)
+	if trimmed == "" {
+		trimmed = "local.clashctl"
+	}
+	return filepath.Join("/Library/LaunchDaemons", trimmed+".plist")
 }
 
 // EnsureDirs creates required clashctl directories and enforces 0700 permissions on ConfigDir and StateDir.

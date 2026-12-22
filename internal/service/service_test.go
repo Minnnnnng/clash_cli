@@ -461,6 +461,7 @@ func TestManager_Status(t *testing.T) {
 		}
 		want := &StatusInfo{
 			Label:       "local.clashctl",
+			Mode:        ModeUser,
 			PlistPath:   plistPath,
 			PlistExists: true,
 			Loaded:      true,
@@ -487,6 +488,7 @@ func TestManager_Status(t *testing.T) {
 		}
 		want := &StatusInfo{
 			Label:       "local.clashctl",
+			Mode:        ModeUser,
 			PlistPath:   plistPath,
 			PlistExists: false,
 			Loaded:      false,

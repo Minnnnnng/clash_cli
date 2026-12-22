@@ -104,3 +104,30 @@ type RuleProviderInfo struct {
 	UpdatedAt   string `json:"updatedAt"`
 	RuleCount   int    `json:"ruleCount"`
 }
+
+// RulesResponse represents the response from GET /rules.
+type RulesResponse struct {
+	Rules []RuleInfo `json:"rules"`
+}
+
+// RuleInfo describes a single active routing rule from mihomo.
+type RuleInfo struct {
+	Type    string `json:"type"`
+	Payload string `json:"payload"`
+	Proxy   string `json:"proxy"`
+	Size    int    `json:"size,omitempty"`
+}
+
+// DNSQueryResponse represents the response from GET /dns/query.
+type DNSQueryResponse struct {
+	Status int         `json:"Status"`
+	Answer []DNSAnswer `json:"Answer"`
+}
+
+// DNSAnswer represents a single DNS record returned by GET /dns/query.
+type DNSAnswer struct {
+	Name string `json:"name"`
+	Type int    `json:"type"`
+	TTL  int    `json:"TTL"`
+	Data string `json:"data"`
+}

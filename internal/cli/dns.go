@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 
+	"clashctl/internal/sysproxy"
 	"github.com/spf13/cobra"
 )
 
@@ -49,6 +50,32 @@ func newDNSCmd(app *App) *cobra.Command {
 		},
 	}
 
-	cmd.AddCommand(flushCmd)
+	restoreCmd := &cobra.Command{
+		Use:   "restore",
+		Short: "Restore macOS DNS servers backed up before enabling TUN",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			restored, err := sysproxy.RestoreDNS(cmd.Context(), nil, app.Paths.DNSBackupFile)
+			if err != nil {
+				return err
+			}
+			if app.JSON {
+				return app.writeJSON(map[string]any{
+					"restored": restored,
+					"count":    len(restored),
+				})
+			}
+			if len(restored) == 0 {
+				fmt.Fprintln(app.Out, "no DNS backup found")
+				return nil
+			}
+			fmt.Fprintf(app.Out, "%s restored DNS for %d service(s)\n", app.Style.Green("OK"), len(restored))
+			return nil
+		},
+	}
+
+	queryCmd := newDNSQueryCmd(app)
+
+	cmd.AddCommand(flushCmd, restoreCmd, queryCmd)
 	return cmd
 }

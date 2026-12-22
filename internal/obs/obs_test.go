@@ -75,6 +75,15 @@ func (f *fakeMihomoClient) PutProxy(context.Context, string, string) error { ret
 func (f *fakeMihomoClient) Delay(context.Context, string, string, int) (int, error) {
 	return 0, nil
 }
+func (f *fakeMihomoClient) Rules(context.Context) (*mihomo.RulesResponse, error) {
+	return &mihomo.RulesResponse{}, nil
+}
+func (f *fakeMihomoClient) DNSQuery(context.Context, string, string) (*mihomo.DNSQueryResponse, error) {
+	return &mihomo.DNSQueryResponse{}, nil
+}
+func (f *fakeMihomoClient) GroupDelay(context.Context, string, string, int) (map[string]int, error) {
+	return map[string]int{}, nil
+}
 
 func (f *fakeMihomoClient) Connections(ctx context.Context) (*mihomo.ConnectionsResponse, error) {
 	f.mu.Lock()

@@ -36,10 +36,11 @@ type inspectState struct {
 	subView inspectSubView
 
 	// Connections state
-	rawConns   []mihomo.Connection
-	connRates  map[string][2]int64 // [upRate, downRate]
-	connCursor int
-	connSort   connSortMode
+	rawConns      []mihomo.Connection
+	connRates     map[string][2]int64 // [upRate, downRate]
+	connCursor    int
+	connSort      connSortMode
+	networkFilter string // "", "tcp", "udp"
 
 	filtering   bool
 	filterInput textInput
@@ -269,6 +270,21 @@ func (m Model) handleInspectConnsKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		m.openSelectedConnDetail()
 	case "s":
 		m.cycleInspectConnSort()
+	case "n":
+		switch m.inspect.networkFilter {
+		case "":
+			m.inspect.networkFilter = "tcp"
+		case "tcp":
+			m.inspect.networkFilter = "udp"
+		default:
+			m.inspect.networkFilter = ""
+		}
+		m.inspect.connCursor = 0
+		label := "ALL"
+		if m.inspect.networkFilter != "" {
+			label = strings.ToUpper(m.inspect.networkFilter)
+		}
+		m.setToast("Protocol filter -> "+label, toastInfo)
 	case "x":
 		return m.killSelectedConn()
 	case "X":
@@ -427,18 +443,8 @@ func (m *Model) stopLogStream() {
 
 func (m Model) filteredSortedConnections() []mihomo.Connection {
 	q := strings.ToLower(strings.TrimSpace(m.inspect.filterInput.Value))
-	out := make([]mihomo.Connection, 0, len(m.inspect.rawConns))
-	for _, c := range m.inspect.rawConns {
-		if q != "" {
-			host := strings.ToLower(connHostPort(c))
-			chain := strings.ToLower(strings.Join(c.Chains, " "))
-			rule := strings.ToLower(c.Rule + " " + c.RulePayload)
-			if !strings.Contains(host, q) && !strings.Contains(chain, q) && !strings.Contains(rule, q) {
-				continue
-			}
-		}
-		out = append(out, c)
-	}
+	out := obs.FilterConnections(m.inspect.rawConns, m.inspect.networkFilter, q)
+	out = slices.Clone(out)
 
 	slices.SortStableFunc(out, func(a, b mihomo.Connection) int {
 		switch m.inspect.connSort {
@@ -519,7 +525,11 @@ func (m Model) renderInspectConnsPane(width, height int, focused bool) string {
 	case sortByDuration:
 		sortName = "Duration"
 	}
-	title := m.renderInspectSubViewHeader("Sort:" + sortName)
+	extra := "Sort:" + sortName
+	if m.inspect.networkFilter != "" {
+		extra += " · Net:" + strings.ToUpper(m.inspect.networkFilter)
+	}
+	title := m.renderInspectSubViewHeader(extra)
 
 	innerW := max(width-4, 24)
 	searchLine := fmt.Sprintf("%s Search: / %s", m.icons.Search, m.inspect.filterInput.View(max(innerW-20, 10), m.theme))

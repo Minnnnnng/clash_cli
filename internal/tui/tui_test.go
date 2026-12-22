@@ -200,6 +200,18 @@ func (c *mockMihomoClient) Delay(_ context.Context, name, _ string, _ int) (int,
 	return 0, fmt.Errorf("timeout")
 }
 
+func (c *mockMihomoClient) Rules(context.Context) (*mihomo.RulesResponse, error) {
+	return &mihomo.RulesResponse{}, nil
+}
+
+func (c *mockMihomoClient) DNSQuery(context.Context, string, string) (*mihomo.DNSQueryResponse, error) {
+	return &mihomo.DNSQueryResponse{}, nil
+}
+
+func (c *mockMihomoClient) GroupDelay(context.Context, string, string, int) (map[string]int, error) {
+	return map[string]int{}, nil
+}
+
 func (c *mockMihomoClient) Connections(context.Context) (*mihomo.ConnectionsResponse, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -49,6 +49,7 @@ type ProxyConfig struct {
 	Bypass           []string `yaml:"bypass"`
 	Guard            bool     `yaml:"guard"`
 	GuardIntervalSec int      `yaml:"guard_interval_sec"`
+	AutoOffOnTun     bool     `yaml:"auto_off_on_tun"`
 }
 
 // SubscriptionConfig configures remote subscription downloads and periodic updates.
@@ -111,6 +112,7 @@ func DefaultConfigWithPaths(p Paths) *Config {
 			},
 			Guard:            true,
 			GuardIntervalSec: 30,
+			AutoOffOnTun:     false,
 		},
 		Subscription: SubscriptionConfig{
 			UserAgent:              "clash-verge/v2.4.2",

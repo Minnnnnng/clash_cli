@@ -48,6 +48,9 @@ type Client interface {
 	UpdateRuleProvider(ctx context.Context, name string) error
 	UpdateGeoData(ctx context.Context) error
 	FlushFakeIP(ctx context.Context) error
+	Rules(ctx context.Context) (*RulesResponse, error)
+	DNSQuery(ctx context.Context, name, qtype string) (*DNSQueryResponse, error)
+	GroupDelay(ctx context.Context, group, testURL string, timeoutMs int) (map[string]int, error)
 }
 
 // APIError captures non-2xx HTTP responses from mihomo with socket and body context.
@@ -284,6 +287,54 @@ func (c *UnixClient) UpdateGeoData(ctx context.Context) error {
 // FlushFakeIP clears mihomo's FakeIP DNS cache via POST /cache/fakeip/flush.
 func (c *UnixClient) FlushFakeIP(ctx context.Context) error {
 	return c.doJSON(ctx, c.apiClient, http.MethodPost, buildEndpoint("", "cache", "fakeip", "flush"), nil, nil)
+}
+
+// Rules returns all active routing rules from GET /rules.
+func (c *UnixClient) Rules(ctx context.Context) (*RulesResponse, error) {
+	var out RulesResponse
+	if err := c.doJSON(ctx, c.apiClient, http.MethodGet, buildEndpoint("", "rules"), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DNSQuery queries mihomo's internal DNS resolver via GET /dns/query.
+func (c *UnixClient) DNSQuery(ctx context.Context, name, qtype string) (*DNSQueryResponse, error) {
+	q := url.Values{}
+	q.Set("name", name)
+	if strings.TrimSpace(qtype) != "" {
+		q.Set("type", strings.ToUpper(strings.TrimSpace(qtype)))
+	}
+	var out DNSQueryResponse
+	if err := c.doJSON(ctx, c.apiClient, http.MethodGet, buildEndpoint(q.Encode(), "dns", "query"), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GroupDelay tests latency for all nodes in a proxy group via GET /group/{name}/delay.
+func (c *UnixClient) GroupDelay(ctx context.Context, group, testURL string, timeoutMs int) (map[string]int, error) {
+	q := url.Values{}
+	q.Set("url", testURL)
+	q.Set("timeout", strconv.Itoa(timeoutMs))
+
+	waitMs := timeoutMs
+	if waitMs < 0 {
+		waitMs = 0
+	}
+	client := &http.Client{
+		Transport: c.transport,
+		Timeout:   time.Duration(waitMs)*time.Millisecond + defaultAPITimeout,
+	}
+
+	var out map[string]int
+	if err := c.doJSON(ctx, client, http.MethodGet, buildEndpoint(q.Encode(), "group", group, "delay"), nil, &out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = map[string]int{}
+	}
+	return out, nil
 }
 
 func buildEndpoint(rawQuery string, segments ...string) *url.URL {

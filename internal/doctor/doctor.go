@@ -634,6 +634,21 @@ func (d *Doctor) checkSystemProxy(ctx context.Context, cfg *config.Config) Check
 
 func (d *Doctor) checkLaunchdService(ctx context.Context) CheckResult {
 	const name = "launchd service"
+	userPlist := d.in.Paths.PlistPath
+	sysPlist := d.in.Paths.SystemPlistPathForLabel("")
+	if cfgLabel := ""; d.in.Config != nil && d.in.Config.Service.Label != "" {
+		cfgLabel = d.in.Config.Service.Label
+		userPlist = d.in.Paths.PlistPathForLabel(cfgLabel)
+		sysPlist = d.in.Paths.SystemPlistPathForLabel(cfgLabel)
+	}
+	if sysPlist != "" && userPlist != "" && fileExists(userPlist) && fileExists(sysPlist) {
+		return CheckResult{
+			Name:    name,
+			Status:  Warn,
+			Detail:  fmt.Sprintf("both user LaunchAgent (%s) and system LaunchDaemon (%s) exist", userPlist, sysPlist),
+			FixHint: "keep one mode: clashctl service disable (or sudo clashctl service disable --system)",
+		}
+	}
 	if d.in.Service == nil {
 		return CheckResult{
 			Name:    name,
@@ -643,6 +658,13 @@ func (d *Doctor) checkLaunchdService(ctx context.Context) CheckResult {
 		}
 	}
 	if !d.in.Service.PlistExists() {
+		if sysPlist != "" && fileExists(sysPlist) {
+			return CheckResult{
+				Name:   name,
+				Status: OK,
+				Detail: fmt.Sprintf("system LaunchDaemon plist installed (%s)", sysPlist),
+			}
+		}
 		return CheckResult{
 			Name:    name,
 			Status:  Warn,
@@ -661,8 +683,13 @@ func (d *Doctor) checkLaunchdService(ctx context.Context) CheckResult {
 	return CheckResult{
 		Name:   name,
 		Status: OK,
-		Detail: "plist installed and loaded",
+		Detail: "user LaunchAgent plist installed and loaded",
 	}
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 func (d *Doctor) checkProfileAndScripts() CheckResult {

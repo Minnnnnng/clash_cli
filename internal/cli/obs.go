@@ -88,6 +88,8 @@ func newConnectionsCmd(app *App) *cobra.Command {
 		interval time.Duration
 		sortBy   string
 		wide     bool
+		network  string
+		filter   string
 	)
 	cmd := &cobra.Command{
 		Use:     "connections",
@@ -102,6 +104,11 @@ func newConnectionsCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if network != "" || filter != "" {
+				filtered := *resp
+				filtered.Connections = obs.FilterConnections(resp.Connections, network, filter)
+				resp = &filtered
+			}
 			if app.JSON {
 				return app.writeJSON(resp)
 			}
@@ -113,6 +120,8 @@ func newConnectionsCmd(app *App) *cobra.Command {
 	cmd.Flags().DurationVar(&interval, "interval", time.Second, "refresh interval when --watch is enabled")
 	cmd.Flags().StringVar(&sortBy, "sort", "traffic", "sort order (traffic|time|host)")
 	cmd.Flags().BoolVar(&wide, "wide", false, "show full connection IDs")
+	cmd.Flags().StringVar(&network, "network", "", "filter by network protocol (tcp|udp|all)")
+	cmd.Flags().StringVar(&filter, "filter", "", "filter by host, IP, rule, or chain substring")
 	return cmd
 }
 
