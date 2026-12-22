@@ -136,6 +136,7 @@ clashctl completion fish > ~/.config/fish/completions/clashctl.fish
 
 ## 演进规划与历史文档
 
+- **产品白皮书（完整架构、操作指引与网络维护手册）**：参见 [docs/whitepaper.md](docs/whitepaper.md)。
 - **迭代路线图**：参见 [docs/roadmap/README.md](docs/roadmap/README.md)（包含总纲及 M1～M5 节点规划）与 [CHANGELOG.md](CHANGELOG.md)。
 - **从旧 Bash `clash` 平滑切换**：原 Bash 脚本已归档至 [scripts/legacy/clash](scripts/legacy/clash)。迁移并验证稳定后：
   1. 先退出 `Clash Verge.app` 并移除旧自启：
