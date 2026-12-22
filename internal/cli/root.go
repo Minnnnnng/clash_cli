@@ -1,10 +1,15 @@
 package cli
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"runtime"
 	"strings"
+	"time"
 
 	"clashctl/internal/config"
 	"clashctl/internal/core"
@@ -14,7 +19,6 @@ import (
 	"clashctl/internal/sysproxy"
 	"clashctl/internal/ui"
 	"clashctl/internal/version"
-	"encoding/json"
 	"github.com/spf13/cobra"
 )
 
@@ -32,8 +36,9 @@ type App struct {
 	Client   mihomo.Client
 	SysProxy *sysproxy.Manager
 	Service  *service.Manager
-	Core     *core.Manager
-	Doctor   *doctor.Doctor
+	Core           *core.Manager
+	Doctor         *doctor.Doctor
+	FlushSystemDNS func(ctx context.Context) error
 }
 
 // NewRootCmd constructs the root clashctl Cobra command with all subcommands.
@@ -102,6 +107,7 @@ func NewRootCmd(out, errOut io.Writer, customApp *App) *cobra.Command {
 		newTestCmd(app),
 		newModeCmd(app),
 		newTunCmd(app),
+		newEnvCmd(app),
 	)
 	addGrouped("profiles",
 		newProfileCmd(app),
@@ -110,6 +116,7 @@ func NewRootCmd(out, errOut io.Writer, customApp *App) *cobra.Command {
 	)
 	addGrouped("inspect",
 		newDoctorCmd(app),
+		newDNSCmd(app),
 		newLogCmd(app),
 		newConnectionsCmd(app),
 		newKillCmd(app),
@@ -193,14 +200,38 @@ func (a *App) init(cmd *cobra.Command) error {
 			runtimeConfigBuilder{cfg: a.Config, paths: a.Paths},
 		)
 	}
+	a.Core.SetAutonomyDeps(core.AutonomyDeps{
+		GeoUpdater: a.Client.UpdateGeoData,
+	})
 	if a.Doctor == nil {
 		a.Doctor = doctor.New(doctor.Input{
-			Paths:   a.Paths,
-			Config:  a.Config,
-			API:     apiVersionAdapter{client: a.Client},
-			Service: a.Service,
-			Proxy:   proxyInspectorAdapter{mgr: a.SysProxy},
+			Paths:      a.Paths,
+			Config:     a.Config,
+			API:        apiVersionAdapter{client: a.Client},
+			Service:    a.Service,
+			Proxy:      proxyInspectorAdapter{mgr: a.SysProxy},
+			ProxyFixer: a.SysProxy,
 		})
+	}
+	if a.FlushSystemDNS == nil {
+		a.FlushSystemDNS = defaultFlushSystemDNS
+	}
+	return nil
+}
+
+func defaultFlushSystemDNS(ctx context.Context) error {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(callCtx, "dscacheutil", "-flushcache").CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("dscacheutil -flushcache: %w (%s)", err, msg)
+		}
+		return fmt.Errorf("dscacheutil -flushcache: %w", err)
 	}
 	return nil
 }

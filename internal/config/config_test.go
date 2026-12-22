@@ -183,3 +183,112 @@ func TestPlistPathForLabel(t *testing.T) {
 		t.Fatalf("custom label = %q, want %q", got, want)
 	}
 }
+
+func TestAutonomyConfigDefaultsCompatAndValidation(t *testing.T) {
+	home, err := os.MkdirTemp("/tmp", "cc-cfg-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	paths := PathsFromHome(home)
+	if !strings.HasSuffix(paths.AutonomyStateFile, filepath.Join("state", "clashctl", "autonomy.json")) {
+		t.Fatalf("unexpected AutonomyStateFile: %q", paths.AutonomyStateFile)
+	}
+	if !strings.HasSuffix(paths.AutonomyLog, filepath.Join("logs", "autonomy.log")) {
+		t.Fatalf("unexpected AutonomyLog: %q", paths.AutonomyLog)
+	}
+
+	def := DefaultConfigWithPaths(paths)
+	if !def.Proxy.Guard || def.Proxy.GuardIntervalSec != 30 {
+		t.Fatalf("unexpected Proxy guard defaults: %+v", def.Proxy)
+	}
+	if !def.Subscription.AutoUpdate || def.Subscription.UpdateIntervalMin != 1440 ||
+		def.Subscription.GeoAutoUpdate || def.Subscription.GeoUpdateIntervalHours != 168 {
+		t.Fatalf("unexpected Subscription autonomy defaults: %+v", def.Subscription)
+	}
+
+	// Simulate loading a v1.0.0 config.yaml missing v1.1 keys.
+	legacyYAML := "core:\n  mixed_port: 7897\nproxy:\n  enabled: true\nsubscription:\n  proxy_mode: auto\n"
+	if err := os.MkdirAll(filepath.Dir(paths.ConfigFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.ConfigFile, []byte(legacyYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadConfigWithPaths(paths.ConfigFile, paths)
+	if err != nil {
+		t.Fatalf("LoadConfigWithPaths(legacy): %v", err)
+	}
+	if !loaded.Proxy.Guard || loaded.Proxy.GuardIntervalSec != 30 ||
+		!loaded.Subscription.AutoUpdate || loaded.Subscription.UpdateIntervalMin != 1440 ||
+		loaded.Subscription.GeoAutoUpdate || loaded.Subscription.GeoUpdateIntervalHours != 168 {
+		t.Fatalf("legacy config should inherit v1.1 defaults: %+v", loaded)
+	}
+
+	// Out-of-range checks
+	bad := DefaultConfigWithPaths(paths)
+	bad.Proxy.GuardIntervalSec = 2
+	if err := bad.NormalizeAndValidate(); err == nil {
+		t.Fatal("expected error for guard_interval_sec=2")
+	}
+
+	bad = DefaultConfigWithPaths(paths)
+	bad.Subscription.UpdateIntervalMin = 5
+	if err := bad.NormalizeAndValidate(); err == nil {
+		t.Fatal("expected error for update_interval_min=5")
+	}
+	bad.Subscription.UpdateIntervalMin = 0 // 0 disables global fallback cleanly
+	if err := bad.NormalizeAndValidate(); err != nil {
+		t.Fatalf("expected update_interval_min=0 to be valid, got %v", err)
+	}
+
+	bad = DefaultConfigWithPaths(paths)
+	bad.Subscription.GeoUpdateIntervalHours = 800
+	if err := bad.NormalizeAndValidate(); err == nil {
+		t.Fatal("expected error for geo_update_interval_hours=800")
+	}
+}
+
+func TestProfileEffectiveUpdateIntervalMin(t *testing.T) {
+	subCfg := SubscriptionConfig{AutoUpdate: true, UpdateIntervalMin: 1440}
+	local := Profile{Name: "loc", Type: "local"}
+	if min, src, ok := local.EffectiveUpdateIntervalMin(subCfg); ok || src != "local" || min != 0 {
+		t.Fatalf("local got (%d, %q, %v)", min, src, ok)
+	}
+
+	remoteDefault := Profile{Name: "r1", Type: "remote", URL: "https://example.com"}
+	if min, src, ok := remoteDefault.EffectiveUpdateIntervalMin(subCfg); !ok || src != "default" || min != 1440 {
+		t.Fatalf("default got (%d, %q, %v)", min, src, ok)
+	}
+
+	remoteOverride := Profile{Name: "r2", Type: "remote", URL: "https://example.com", Option: ProfileOption{UpdateInterval: 60}}
+	if min, src, ok := remoteOverride.EffectiveUpdateIntervalMin(subCfg); !ok || src != "profile" || min != 60 {
+		t.Fatalf("override got (%d, %q, %v)", min, src, ok)
+	}
+
+	remoteOff := Profile{Name: "r3", Type: "remote", URL: "https://example.com", Option: ProfileOption{UpdateInterval: -1}}
+	if min, src, ok := remoteOff.EffectiveUpdateIntervalMin(subCfg); ok || src != "off" || min != 0 {
+		t.Fatalf("off got (%d, %q, %v)", min, src, ok)
+	}
+
+	subCfgOff := SubscriptionConfig{AutoUpdate: false, UpdateIntervalMin: 1440}
+	if min, src, ok := remoteOverride.EffectiveUpdateIntervalMin(subCfgOff); ok || src != "global-off" || min != 0 {
+		t.Fatalf("global-off got (%d, %q, %v)", min, src, ok)
+	}
+
+	subCfgNoDefault := SubscriptionConfig{AutoUpdate: true, UpdateIntervalMin: 0}
+	if min, src, ok := remoteDefault.EffectiveUpdateIntervalMin(subCfgNoDefault); ok || src != "off" || min != 0 {
+		t.Fatalf("no-default got (%d, %q, %v)", min, src, ok)
+	}
+
+	for _, valid := range []int{-1, 0, 15, 1440, 43200} {
+		if err := ValidateProfileIntervalMin(valid); err != nil {
+			t.Fatalf("ValidateProfileIntervalMin(%d) failed: %v", valid, err)
+		}
+	}
+	for _, invalid := range []int{-2, 1, 14, 43201} {
+		if err := ValidateProfileIntervalMin(invalid); err == nil {
+			t.Fatalf("ValidateProfileIntervalMin(%d) should fail", invalid)
+		}
+	}
+}

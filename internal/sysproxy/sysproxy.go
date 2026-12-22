@@ -126,36 +126,100 @@ func (m *Manager) On(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 
-	portStr := strconv.Itoa(m.port)
 	modified := make([]string, 0, len(services))
-
 	for _, svc := range services {
-		if err := m.runNetworksetup(ctx, "-setwebproxy", svc, proxyHost, portStr); err != nil {
+		if err := m.ApplyService(ctx, svc); err != nil {
 			return modified, err
 		}
-		if err := m.runNetworksetup(ctx, "-setsecurewebproxy", svc, proxyHost, portStr); err != nil {
-			return modified, err
-		}
-		if m.cfg.Socks {
-			if err := m.runNetworksetup(ctx, "-setsocksfirewallproxy", svc, proxyHost, portStr); err != nil {
-				return modified, err
-			}
-		}
-
-		bypassArgs := []string{"-setproxybypassdomains", svc}
-		if len(m.cfg.Bypass) == 0 {
-			bypassArgs = append(bypassArgs, "Empty")
-		} else {
-			bypassArgs = append(bypassArgs, m.cfg.Bypass...)
-		}
-		if err := m.runNetworksetup(ctx, bypassArgs...); err != nil {
-			return modified, err
-		}
-
 		modified = append(modified, svc)
 	}
 
 	return modified, nil
+}
+
+// ApplyService configures HTTP, HTTPS, optional SOCKS proxy, and bypass domains on a single service.
+func (m *Manager) ApplyService(ctx context.Context, svc string) error {
+	if m.port < 1 || m.port > 65535 {
+		return fmt.Errorf("invalid proxy port %d", m.port)
+	}
+	portStr := strconv.Itoa(m.port)
+	if err := m.runNetworksetup(ctx, "-setwebproxy", svc, proxyHost, portStr); err != nil {
+		return err
+	}
+	if err := m.runNetworksetup(ctx, "-setsecurewebproxy", svc, proxyHost, portStr); err != nil {
+		return err
+	}
+	if m.cfg.Socks {
+		if err := m.runNetworksetup(ctx, "-setsocksfirewallproxy", svc, proxyHost, portStr); err != nil {
+			return err
+		}
+	}
+
+	bypassArgs := []string{"-setproxybypassdomains", svc}
+	if len(m.cfg.Bypass) == 0 {
+		bypassArgs = append(bypassArgs, "Empty")
+	} else {
+		bypassArgs = append(bypassArgs, m.cfg.Bypass...)
+	}
+	return m.runNetworksetup(ctx, bypassArgs...)
+}
+
+// GuardInspectAndHeal inspects target network services read-first:
+//   - Services already pointing to 127.0.0.1:<port> perform zero write calls.
+//   - Services with any active protocol pointing elsewhere (third-party proxy) are skipped and reported in conflicts.
+//   - Missing/disabled services are healed via ApplyService.
+func (m *Manager) GuardInspectAndHeal(ctx context.Context) (healed []string, conflicts map[string]string, err error) {
+	if m.port < 1 || m.port > 65535 {
+		return nil, nil, fmt.Errorf("invalid proxy port %d", m.port)
+	}
+	statuses, err := m.Status(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	for _, st := range statuses {
+		if conflict := m.detectForeignProxy(st); conflict != "" {
+			if conflicts == nil {
+				conflicts = make(map[string]string)
+			}
+			conflicts[st.Name] = conflict
+			continue
+		}
+		if m.isServiceAligned(st) {
+			continue
+		}
+		if err := m.ApplyService(ctx, st.Name); err != nil {
+			return healed, conflicts, err
+		}
+		healed = append(healed, st.Name)
+	}
+	return healed, conflicts, nil
+}
+
+func (m *Manager) detectForeignProxy(st ServiceStatus) string {
+	for _, p := range []struct {
+		label string
+		state ProtoState
+	}{
+		{label: "HTTP", state: st.HTTP},
+		{label: "HTTPS", state: st.HTTPS},
+		{label: "SOCKS", state: st.SOCKS},
+	} {
+		if !p.state.Enabled {
+			continue
+		}
+		if (p.state.Server != "" || p.state.Port > 0) && (p.state.Server != proxyHost || p.state.Port != m.port) {
+			return fmt.Sprintf("%s=%s:%d", p.label, p.state.Server, p.state.Port)
+		}
+	}
+	return ""
+}
+
+func (m *Manager) isServiceAligned(st ServiceStatus) bool {
+	httpOK := st.HTTP.Enabled && st.HTTP.Server == proxyHost && st.HTTP.Port == m.port
+	httpsOK := st.HTTPS.Enabled && st.HTTPS.Server == proxyHost && st.HTTPS.Port == m.port
+	socksOK := !m.cfg.Socks || (st.SOCKS.Enabled && st.SOCKS.Server == proxyHost && st.SOCKS.Port == m.port)
+	return httpOK && httpsOK && socksOK
 }
 
 // Off disables only proxy protocols currently pointing to 127.0.0.1 on the configured port.

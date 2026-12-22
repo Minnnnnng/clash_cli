@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -100,4 +101,37 @@ func (pf *ProfilesFile) Find(name string) (*Profile, int) {
 		}
 	}
 	return nil, -1
+}
+
+// EffectiveUpdateIntervalMin resolves the auto-update interval in minutes for the profile,
+// returning its source ("local" | "global-off" | "off" | "profile" | "default") and whether enabled.
+func (p Profile) EffectiveUpdateIntervalMin(subCfg SubscriptionConfig) (minutes int, source string, enabled bool) {
+	if p.Type != "remote" || strings.TrimSpace(p.URL) == "" {
+		return 0, "local", false
+	}
+	if !subCfg.AutoUpdate {
+		return 0, "global-off", false
+	}
+	if p.Option.UpdateInterval < 0 {
+		return 0, "off", false
+	}
+	if p.Option.UpdateInterval > 0 {
+		return p.Option.UpdateInterval, "profile", true
+	}
+	if subCfg.UpdateIntervalMin > 0 {
+		return subCfg.UpdateIntervalMin, "default", true
+	}
+	return 0, "off", false
+}
+
+// ValidateProfileIntervalMin validates a per-profile update_interval value in minutes.
+// 0 inherits the global default, -1 disables auto-update for that profile, and 15..43200 sets a custom interval.
+func ValidateProfileIntervalMin(v int) error {
+	if v == 0 || v == -1 {
+		return nil
+	}
+	if v < 15 || v > 43200 {
+		return fmt.Errorf("update_interval %d out of range (-1, 0, or 15..43200)", v)
+	}
+	return nil
 }

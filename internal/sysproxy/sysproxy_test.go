@@ -311,3 +311,54 @@ func TestNewManagerDefaultsRunner(t *testing.T) {
 		t.Fatalf("expected ExecRunner, got %T", mgr.runner)
 	}
 }
+
+func TestGuardInspectAndHeal(t *testing.T) {
+	t.Parallel()
+
+	runner := &mockRunner{
+		fn: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if len(args) == 1 && args[0] == "-listallnetworkservices" {
+				return []byte("An asterisk (*) denotes that a network service is disabled.\nWi-Fi\nCharles-LAN\nUSB-C LAN\n"), nil
+			}
+			if len(args) == 2 {
+				cmd, svc := args[0], args[1]
+				switch svc {
+				case "Wi-Fi":
+					// Already aligned -> zero writes expected
+					return []byte("Enabled: Yes\nServer: 127.0.0.1\nPort: 7897\n"), nil
+				case "Charles-LAN":
+					if cmd == "-getwebproxy" {
+						return []byte("Enabled: Yes\nServer: 127.0.0.1\nPort: 8888\n"), nil
+					}
+					return []byte("Enabled: No\nServer: \nPort: 0\n"), nil
+				case "USB-C LAN":
+					// New / cleared interface -> should be healed
+					return []byte("Enabled: No\nServer: \nPort: 0\n"), nil
+				}
+			}
+			return nil, nil
+		},
+	}
+
+	cfg := config.ProxyConfig{
+		Socks:  true,
+		Bypass: []string{"127.0.0.1"},
+	}
+	mgr := NewManager(cfg, 7897, runner)
+	healed, conflicts, err := mgr.GuardInspectAndHeal(context.Background())
+	if err != nil {
+		t.Fatalf("GuardInspectAndHeal: %v", err)
+	}
+	if !reflect.DeepEqual(healed, []string{"USB-C LAN"}) {
+		t.Fatalf("healed = %v, want [USB-C LAN]", healed)
+	}
+	if conflicts["Charles-LAN"] != "HTTP=127.0.0.1:8888" {
+		t.Fatalf("conflicts = %v, want Charles-LAN HTTP=127.0.0.1:8888", conflicts)
+	}
+
+	for _, c := range runner.calls {
+		if len(c.args) >= 2 && strings.HasPrefix(c.args[0], "-set") && c.args[1] != "USB-C LAN" {
+			t.Fatalf("unexpected write call on %q: %v", c.args[1], c.args)
+		}
+	}
+}

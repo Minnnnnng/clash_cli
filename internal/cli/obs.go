@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -12,21 +13,39 @@ import (
 
 func newLogCmd(app *App) *cobra.Command {
 	var (
-		follow bool
-		lines  int
-		level  string
-		grep   string
-		file   string
+		follow      bool
+		lines       int
+		level       string
+		grep        string
+		file        string
+		autonomyLog bool
 	)
 	cmd := &cobra.Command{
 		Use:   "log",
-		Short: "View core.log tail or stream live mihomo logs (-f)",
+		Short: "View core.log / autonomy.log tail or stream live mihomo logs (-f)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if autonomyLog && follow {
+				return fmt.Errorf("--autonomy cannot be combined with --follow")
+			}
 			if !follow {
-				entries, err := obs.ReadLogFile(app.Paths.CoreLog, lines, level, grep)
+				targetLog := app.Paths.CoreLog
+				if autonomyLog {
+					targetLog = app.Paths.AutonomyLog
+				}
+				entries, err := obs.ReadLogFile(targetLog, lines, level, grep)
 				if err != nil {
-					return err
+					if autonomyLog && errors.Is(err, os.ErrNotExist) {
+						entries = []string{}
+					} else {
+						return err
+					}
+				}
+				if app.JSON {
+					return app.writeJSON(map[string]any{
+						"path":  targetLog,
+						"lines": entries,
+					})
 				}
 				for _, line := range entries {
 					fmt.Fprintln(app.Out, line)
@@ -59,6 +78,7 @@ func newLogCmd(app *App) *cobra.Command {
 	cmd.Flags().StringVar(&level, "level", "", "minimum log level filter (debug|info|warning|error; default all for file, info for -f)")
 	cmd.Flags().StringVar(&grep, "grep", "", "case-insensitive substring filter")
 	cmd.Flags().StringVar(&file, "file", "", "tee streamed logs to a local file")
+	cmd.Flags().BoolVar(&autonomyLog, "autonomy", false, "read background autonomy audit log (autonomy.log)")
 	return cmd
 }
 

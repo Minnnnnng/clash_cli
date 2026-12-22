@@ -47,6 +47,7 @@ type Client interface {
 	UpdateProxyProvider(ctx context.Context, name string) error
 	UpdateRuleProvider(ctx context.Context, name string) error
 	UpdateGeoData(ctx context.Context) error
+	FlushFakeIP(ctx context.Context) error
 }
 
 // APIError captures non-2xx HTTP responses from mihomo with socket and body context.
@@ -278,6 +279,11 @@ func (c *UnixClient) UpdateRuleProvider(ctx context.Context, name string) error 
 // UpdateGeoData triggers mihomo to refresh its GeoIP/GeoSite/MMDB databases.
 func (c *UnixClient) UpdateGeoData(ctx context.Context) error {
 	return c.doJSON(ctx, c.slowClient, http.MethodPost, buildEndpoint("", "configs", "geo"), nil, nil)
+}
+
+// FlushFakeIP clears mihomo's FakeIP DNS cache via POST /cache/fakeip/flush.
+func (c *UnixClient) FlushFakeIP(ctx context.Context) error {
+	return c.doJSON(ctx, c.apiClient, http.MethodPost, buildEndpoint("", "cache", "fakeip", "flush"), nil, nil)
 }
 
 func buildEndpoint(rawQuery string, segments ...string) *url.URL {

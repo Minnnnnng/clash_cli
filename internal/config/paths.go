@@ -19,12 +19,14 @@ type Paths struct {
 	RuntimeDir    string
 	RuntimeConfig string
 	BackupsDir    string
-	StateDir      string
-	SocketPath    string
-	PIDFile       string
-	LogsDir       string
-	CoreLog       string
-	PlistPath     string
+	StateDir          string
+	SocketPath        string
+	PIDFile           string
+	AutonomyStateFile string
+	LogsDir           string
+	CoreLog           string
+	AutonomyLog       string
+	PlistPath         string
 }
 
 // DefaultPaths returns the default absolute paths under the current user's home directory.
@@ -51,12 +53,14 @@ func PathsFromHome(home string) Paths {
 		RuntimeDir:    runtimeDir,
 		RuntimeConfig: filepath.Join(runtimeDir, "config.yaml"),
 		BackupsDir:    filepath.Join(cfgDir, "backups"),
-		StateDir:      stateDir,
-		SocketPath:    filepath.Join(stateDir, "mihomo.sock"),
-		PIDFile:       filepath.Join(stateDir, "core.pid"),
-		LogsDir:       logsDir,
-		CoreLog:       filepath.Join(logsDir, "core.log"),
-		PlistPath:     filepath.Join(home, "Library", "LaunchAgents", "local.clashctl.plist"),
+		StateDir:          stateDir,
+		SocketPath:        filepath.Join(stateDir, "mihomo.sock"),
+		PIDFile:           filepath.Join(stateDir, "core.pid"),
+		AutonomyStateFile: filepath.Join(stateDir, "autonomy.json"),
+		LogsDir:           logsDir,
+		CoreLog:           filepath.Join(logsDir, "core.log"),
+		AutonomyLog:       filepath.Join(logsDir, "autonomy.log"),
+		PlistPath:         filepath.Join(home, "Library", "LaunchAgents", "local.clashctl.plist"),
 	}
 }
 

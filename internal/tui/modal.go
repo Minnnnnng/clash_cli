@@ -393,6 +393,9 @@ func (m Model) handleTextEditModalKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		fieldID := m.modal.editFieldID
 		listIdx := m.modal.editListIdx
 		m.closeModal()
+		if strings.HasPrefix(fieldID, "profile.interval:") {
+			return m.applyProfileIntervalEdit(strings.TrimPrefix(fieldID, "profile.interval:"), val)
+		}
 		return m.applySettingsEdit(fieldID, val, listIdx)
 	}
 	m.modal.editInput.HandleKey(msg)
@@ -610,6 +613,8 @@ func (m Model) executeActionMenuItem(item actionMenuItem, menuCtx, target string
 			return m.activateProfileByName(target)
 		case "update":
 			return m.updateProfileByName(target)
+		case "interval":
+			return m.openProfileIntervalModalByName(target)
 		case "diff":
 			m.profiles.diffFromLeft = true
 			return m, m.openProfileDiffForNameCmd(target, "")
@@ -890,9 +895,9 @@ func (m Model) renderModal(maxW, maxH int) string {
 			"  Ctrl+R     Rebuild runtime config & restart core (S: start)",
 			"  ? / q      Toggle help / Quit TUI",
 			m.theme.Bold.Render("[Tab Accelerators]"),
-			"  Overview:  d Doctor | m Mode | p SysProxy | t TUN | r Probe",
+			"  Overview:  d Doctor (f Fix, F FlushDNS) | m Mode | p SysProxy | t TUN | r Probe",
 			"  Proxies:   / Search | Enter Use | t Test | T Group | s Sort",
-			"  Profiles:  Enter Actions | u/U Update | a Add | d Diff | b/B Backup | e Merge | x Del",
+			"  Profiles:  Enter Actions | u/U Update | i Interval | a Add | d Diff | b/B Backup | e Merge | x Del",
 			"  Inspect:   ←/→ Conns/Logs | / Filter | s Sort | x/X Close | p Pause | v Level | C Clear",
 			"  Settings:  Changes auto-save; Enter/Space edits or runs action rows",
 			m.theme.Bold.Render("[Process Resource Thresholds]"),

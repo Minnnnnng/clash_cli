@@ -2,8 +2,10 @@ package cli
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
+	"clashctl/internal/autonomy"
 	"clashctl/internal/mihomo"
 	"github.com/spf13/cobra"
 )
@@ -18,6 +20,7 @@ func newOnCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			_ = autonomy.SetDesiredProxy(app.Paths.AutonomyStateFile, true)
 			for _, s := range svcs {
 				fmt.Fprintf(app.Out, "proxy %s -> %s (127.0.0.1:%d)\n", app.Style.Green("on"), s, app.Config.Core.MixedPort)
 			}
@@ -36,6 +39,7 @@ func newOffCmd(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			_ = autonomy.SetDesiredProxy(app.Paths.AutonomyStateFile, false)
 			if len(svcs) == 0 {
 				fmt.Fprintln(app.Out, "no matching clashctl system proxy entries active")
 				return nil
@@ -56,6 +60,7 @@ func newStatusCmd(app *App) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			statuses, proxyErr := app.SysProxy.Status(cmd.Context())
 			ver, verErr := app.Client.Version(cmd.Context())
+			autonomySt, _ := autonomy.LoadState(app.Paths.AutonomyStateFile)
 
 			if app.JSON {
 				type proxySvcJSON struct {
@@ -65,6 +70,7 @@ func newStatusCmd(app *App) *cobra.Command {
 				}
 				out := map[string]any{
 					"mixed_port": app.Config.Core.MixedPort,
+					"autonomy":   buildAutonomyStatusJSON(app, autonomySt),
 				}
 				if proxyErr != nil {
 					out["system_proxy_error"] = proxyErr.Error()
@@ -186,7 +192,62 @@ func newStatusCmd(app *App) *cobra.Command {
 			for _, g := range mihomo.SelectorGroups(proxies) {
 				fmt.Fprintf(app.Out, "  %s -> %s\n", g, app.Style.Green(proxies.Proxies[g].Now))
 			}
+			if notice := formatAutonomyAlert(autonomySt); notice != "" {
+				fmt.Fprintf(app.Out, "autonomy: %s\n", app.Style.Yellow(notice))
+			}
 			return nil
 		},
 	}
+}
+
+func buildAutonomyStatusJSON(app *App, st *autonomy.State) map[string]any {
+	if st == nil {
+		st = &autonomy.State{}
+	}
+	failedSubs := make([]string, 0)
+	for name, sub := range st.Subscriptions {
+		if sub.LastOutcome == "failed" {
+			failedSubs = append(failedSubs, name)
+		}
+	}
+	sort.Strings(failedSubs)
+
+	payload := map[string]any{
+		"supervisor_active":    autonomy.IsSupervisorActive(st, nil),
+		"supervisor_pid":       st.SupervisorPID,
+		"desired_proxy":        st.DesiredProxy,
+		"guard_enabled":        app.Config.Proxy.Guard,
+		"last_guard_check_at":  st.Guard.LastCheckAt,
+		"last_guard_heal_at":   st.Guard.LastHealAt,
+		"skipped_conflicts":    st.Guard.SkippedConflicts,
+		"failed_subscriptions": failedSubs,
+	}
+	if st.GeoData.LastOutcome == "failed" && st.GeoData.LastError != "" {
+		payload["geodata_error"] = st.GeoData.LastError
+	}
+	return payload
+}
+
+func formatAutonomyAlert(st *autonomy.State) string {
+	if st == nil {
+		return ""
+	}
+	var parts []string
+	if len(st.Guard.SkippedConflicts) > 0 {
+		parts = append(parts, fmt.Sprintf("guard skipped %d third-party proxy service(s)", len(st.Guard.SkippedConflicts)))
+	}
+	var failed []string
+	for name, sub := range st.Subscriptions {
+		if sub.LastOutcome == "failed" {
+			failed = append(failed, name)
+		}
+	}
+	if len(failed) > 0 {
+		sort.Strings(failed)
+		parts = append(parts, fmt.Sprintf("subscription update failed (%s)", strings.Join(failed, ", ")))
+	}
+	if st.GeoData.LastOutcome == "failed" {
+		parts = append(parts, "geodata refresh failed")
+	}
+	return strings.Join(parts, "; ")
 }

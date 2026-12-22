@@ -763,3 +763,90 @@ func TestReadLimitedBody(t *testing.T) {
 		t.Fatalf("expected size limit error, got %v", err)
 	}
 }
+
+func TestManagerUpdateSkipIfUnchangedAndSetInterval(t *testing.T) {
+	paths, cfg := setupTestEnv(t)
+	reloader := &fakeReloader{running: true}
+	mgr := NewManager(cfg, paths, reloader, func(tmpPath string) error {
+		data, err := os.ReadFile(tmpPath)
+		if err != nil {
+			return err
+		}
+		return ValidateClashYAML(data)
+	})
+
+	ctx := context.Background()
+	_, err := mgr.Add(ctx, "sub", "https://example.com/sub", true, DownloadOptions{
+		DirectClient: newMockClient(func(*http.Request) (*http.Response, error) {
+			return makeResponse(200, validClashYAML, map[string]string{
+				"Subscription-Userinfo": "upload=10; download=20; total=100; expire=1800000000",
+			}), nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+
+	backupsBefore, _ := ListBackups(paths.BackupsDir)
+	putsBefore := reloader.putCalls
+
+	// Identical payload with SkipIfUnchanged=true must skip backup & PutConfigs while updating quota.
+	res, err := mgr.Update(ctx, "sub", UpdateOptions{
+		SkipIfUnchanged: true,
+		DirectClient: newMockClient(func(*http.Request) (*http.Response, error) {
+			return makeResponse(200, validClashYAML, map[string]string{
+				"Subscription-Userinfo": "upload=30; download=40; total=200; expire=1900000000",
+			}), nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("Update(SkipIfUnchanged): %v", err)
+	}
+	if !res.Unchanged || res.Reloaded || res.BackupName != "" {
+		t.Fatalf("expected Unchanged=true, Reloaded=false, BackupName='', got %+v", res)
+	}
+	backupsAfter, _ := ListBackups(paths.BackupsDir)
+	if len(backupsAfter) != len(backupsBefore) {
+		t.Fatalf("expected no new backup on unchanged update: before=%d after=%d", len(backupsBefore), len(backupsAfter))
+	}
+	if reloader.putCalls != putsBefore {
+		t.Fatalf("expected no PutConfigs reload on unchanged update, got %d -> %d", putsBefore, reloader.putCalls)
+	}
+
+	pf, _ := config.LoadProfiles(paths.ProfilesFile)
+	if pf.Profiles[0].Extra.Total != 200 || pf.Profiles[0].Extra.Upload != 30 {
+		t.Fatalf("expected quota updated even when unchanged, got %+v", pf.Profiles[0].Extra)
+	}
+
+	// Changed payload with SkipIfUnchanged=true must create backup and reload.
+	res2, err := mgr.Update(ctx, "sub", UpdateOptions{
+		SkipIfUnchanged: true,
+		DirectClient: newMockClient(func(*http.Request) (*http.Response, error) {
+			return makeResponse(200, updatedClashYAML, nil), nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("Update(changed): %v", err)
+	}
+	if res2.Unchanged || !res2.Reloaded || res2.BackupName == "" {
+		t.Fatalf("expected changed update to reload & backup, got %+v", res2)
+	}
+	if reloader.putCalls != putsBefore+1 {
+		t.Fatalf("expected PutConfigs called on changed update")
+	}
+
+	// SetInterval updates option.update_interval and reflects in List().
+	if _, err := mgr.SetInterval("sub", 120); err != nil {
+		t.Fatalf("SetInterval(120): %v", err)
+	}
+	items, err := mgr.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(items) != 1 || items[0].OptionIntervalMin != 120 || items[0].EffectiveIntervalMin != 120 || items[0].IntervalSource != "profile" {
+		t.Fatalf("unexpected profile summary interval: %+v", items)
+	}
+	if _, err := mgr.SetInterval("sub", 5); err == nil {
+		t.Fatal("expected invalid interval 5 to fail")
+	}
+}

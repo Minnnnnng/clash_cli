@@ -496,3 +496,22 @@ func TestUnixClientStreamHTTPError(t *testing.T) {
 		t.Fatalf("expected 401 *APIError, got %v", err)
 	}
 }
+
+func TestUnixClientFlushFakeIP(t *testing.T) {
+	called := 0
+	var gotMethod, gotPath string
+	sock := startUnixServer(t, func(w http.ResponseWriter, r *http.Request) {
+		called++
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	c := NewUnixClient(sock, "")
+	if err := c.FlushFakeIP(context.Background()); err != nil {
+		t.Fatalf("FlushFakeIP: %v", err)
+	}
+	if called != 1 || gotMethod != http.MethodPost || gotPath != "/cache/fakeip/flush" {
+		t.Fatalf("unexpected request: called=%d method=%s path=%s", called, gotMethod, gotPath)
+	}
+}

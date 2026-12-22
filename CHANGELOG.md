@@ -5,6 +5,16 @@ All notable changes to `clashctl` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **In-Process `boot` Autonomy Scheduler (`internal/autonomy`)**: Reuses the existing `clashctl boot` supervisor loop with `os.Stat` (`ModTime + Size`) zero-allocation config hot-reloading, runtime state persistence in `~/.local/state/clashctl/autonomy.json`, and a 2 MiB rotating audit log (`~/.local/state/clashctl/logs/autonomy.log`).
+- **Low-Memory Subprocess Isolation**: `boot` delegates due subscription updates to a short-lived `clashctl profile update <name> --if-changed --json` child process so TLS certificate pools and `yaml.v3` AST allocations are reclaimed by macOS upon exit (`subscription.geo_auto_update` defaults to `false`).
+- **Intent-Aware System Proxy Guard**: Configurable via `proxy.guard` (default `true`) and `proxy.guard_interval_sec` (default `30`); respects `desired_proxy` set by `clashctl on/off` and TUI `[p]`, avoids redundant `networksetup` writes when aligned, and skips third-party active proxies without clobbering.
+- **Subscription Auto-Update & No-Op Short-Circuit**: Supports `subscription.auto_update`, `subscription.update_interval_min`, `subscription.geo_auto_update`, `subscription.geo_update_interval_hours`, per-profile `clashctl profile interval <name> [minutes|default|off]`, `profile add --interval`, `profile update --if-changed` (skips backup/reload when unchanged), and `5m -> 15m -> 60m` exponential failure backoff.
+- **Self-Healing Commands & Observability**: Added `clashctl dns flush [--json]` (mihomo `POST /cache/fakeip/flush` + user-space `dscacheutil -flushcache`), `clashctl doctor --fix [--json]` (fixes `0700` dir perms, stale socket/PID, and dead-port proxy drift while never starting an offline core or clobbering active third-party proxies), `clashctl log --autonomy [--json]`, and `status --json` `autonomy` telemetry.
+- **TUI Autonomy Parity**: Added `[f]` Doctor Fix and `[F]` Flush FakeIP/DNS in `Overview > Doctor`, `[i]` Auto-Update Interval editor in `Profiles`, new Guard/Subscription autonomy settings in `Settings`, and `desired_proxy` sync on TUI proxy toggles.
+
 ## [1.0.0] - 2026-12-13
 
 ### Added

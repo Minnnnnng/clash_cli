@@ -1,6 +1,19 @@
 package core
 
-import "context"
+import (
+	"context"
+	"time"
+
+	"clashctl/internal/autonomy"
+)
+
+// AutonomyDeps configures optional background autonomy hooks used by Manager.Boot.
+type AutonomyDeps struct {
+	TickInterval time.Duration
+	GuardFn      autonomy.GuardFunc
+	SubUpdater   autonomy.SubUpdateFunc
+	GeoUpdater   autonomy.GeoUpdateFunc
+}
 
 // APIClient checks reachability and version of the running mihomo controller API.
 type APIClient interface {

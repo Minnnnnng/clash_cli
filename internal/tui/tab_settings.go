@@ -16,6 +16,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"clashctl/internal/autonomy"
 	"clashctl/internal/config"
 	"clashctl/internal/profile"
 	"clashctl/internal/service"
@@ -121,13 +122,7 @@ func (s *settingsState) markDirty(section string) {
 }
 
 func cloneConfig(cfg *config.Config) *config.Config {
-	if cfg == nil {
-		return nil
-	}
-	cp := *cfg
-	cp.Proxy.Services = append([]string(nil), cfg.Proxy.Services...)
-	cp.Proxy.Bypass = append([]string(nil), cfg.Proxy.Bypass...)
-	return &cp
+	return cfg.Clone()
 }
 
 func (m Model) handleSettingsKey(msg tea.KeyMsg) (Model, tea.Cmd) {
@@ -239,6 +234,11 @@ func (m Model) handleSettingsKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		if settingsCategory(m.settings.catIdx) == catUpdates {
 			return m.startSubscriptionsUpdate()
 		}
+	case "F":
+		if settingsCategory(m.settings.catIdx) == catUpdates {
+			m.setToast("Flushing FakeIP & DNS cache...", toastInfo)
+			return m, m.flushDNSCmd()
+		}
 	}
 	return m, nil
 }
@@ -248,9 +248,9 @@ func (m Model) settingsItemCount(cat settingsCategory) int {
 	case catCore:
 		return 9
 	case catProxy:
-		return 6
+		return 8
 	case catSubscription:
-		return 4
+		return 8
 	case catTest:
 		return 4
 	case catService:
@@ -260,24 +260,37 @@ func (m Model) settingsItemCount(cat settingsCategory) int {
 	case catUI:
 		return 2
 	case catUpdates:
-		return 5
+		return 6
 	default:
 		return 0
 	}
 }
 
-func (m Model) toggleSettingsItem() (Model, tea.Cmd) {
+func (m Model) cycleOrToggleSettingsField(key string) (Model, tea.Cmd) {
 	cfg := m.settings.working
 	if cfg == nil {
+		return m, nil
+	}
+	spec, err := cfg.CycleOrToggleField(key)
+	if err != nil {
+		m.setToast(err.Error(), toastErr)
+		return m, nil
+	}
+	if spec.Key == "ui.theme" {
+		m.theme = NewThemeWithName(cfg.UI.Theme, m.opts.NoColor)
+	}
+	m.settings.markDirty(spec.Section)
+	return m, m.autoSaveSettingsCmd(spec.Section)
+}
+
+func (m Model) toggleSettingsItem() (Model, tea.Cmd) {
+	if m.settings.working == nil {
 		return m, nil
 	}
 	switch settingsCategory(m.settings.catIdx) {
 	case catCore:
 		if m.settings.itemIdx == 1 {
-			levels := []string{"debug", "info", "warning", "error", "silent"}
-			cfg.Core.LogLevel = cycleString(cfg.Core.LogLevel, levels)
-			m.settings.markDirty("core")
-			return m, m.autoSaveSettingsCmd("core")
+			return m.cycleOrToggleSettingsField("core.log_level")
 		}
 		if m.settings.itemIdx >= 7 {
 			return m.activateSettingsItem()
@@ -285,24 +298,23 @@ func (m Model) toggleSettingsItem() (Model, tea.Cmd) {
 	case catProxy:
 		switch m.settings.itemIdx {
 		case 0:
-			cfg.Proxy.Enabled = !cfg.Proxy.Enabled
-			m.settings.markDirty("proxy")
-			return m, m.autoSaveSettingsCmd("proxy")
+			return m.cycleOrToggleSettingsField("proxy.enabled")
 		case 1:
-			cfg.Proxy.Socks = !cfg.Proxy.Socks
-			m.settings.markDirty("proxy")
-			return m, m.autoSaveSettingsCmd("proxy")
-		case 4, 5:
+			return m.cycleOrToggleSettingsField("proxy.socks")
+		case 4:
+			return m.cycleOrToggleSettingsField("proxy.guard")
+		case 6, 7:
 			return m.activateSettingsItem()
 		}
 	case catSubscription:
-		if m.settings.itemIdx == 0 {
-			modes := []string{"auto", "direct", "force"}
-			cfg.Subscription.ProxyMode = cycleString(cfg.Subscription.ProxyMode, modes)
-			m.settings.markDirty("subscription")
-			return m, m.autoSaveSettingsCmd("subscription")
-		}
-		if m.settings.itemIdx == 3 {
+		switch m.settings.itemIdx {
+		case 0:
+			return m.cycleOrToggleSettingsField("subscription.proxy_mode")
+		case 3:
+			return m.cycleOrToggleSettingsField("subscription.auto_update")
+		case 5:
+			return m.cycleOrToggleSettingsField("subscription.geo_auto_update")
+		case 7:
 			return m.activateSettingsItem()
 		}
 	case catTest:
@@ -311,19 +323,14 @@ func (m Model) toggleSettingsItem() (Model, tea.Cmd) {
 		}
 	case catService:
 		if m.settings.itemIdx == 1 {
-			cfg.Service.AutoStart = !cfg.Service.AutoStart
-			m.settings.markDirty("service")
-			return m, m.autoSaveSettingsCmd("service")
+			return m.cycleOrToggleSettingsField("service.auto_start")
 		}
 		if m.settings.itemIdx >= 2 {
 			return m.activateSettingsItem()
 		}
 	case catUI:
 		if m.settings.itemIdx == 0 {
-			cfg.UI.Theme = cycleString(cfg.UI.Theme, ThemeNames)
-			m.theme = NewThemeWithName(cfg.UI.Theme, m.opts.NoColor)
-			m.settings.markDirty("ui")
-			return m, m.autoSaveSettingsCmd("ui")
+			return m.cycleOrToggleSettingsField("ui.theme")
 		}
 		if m.settings.itemIdx == 1 {
 			return m.activateSettingsItem()
@@ -377,26 +384,32 @@ func (m Model) activateSettingsItem() (Model, tea.Cmd) {
 		}
 	case catProxy:
 		switch m.settings.itemIdx {
-		case 0, 1:
+		case 0, 1, 4:
 			return m.toggleSettingsItem()
 		case 2:
 			m.openListEditorModal("proxy.services", "macOS Network Services (empty = all)", cfg.Proxy.Services, m.settings.availServices)
 		case 3:
 			m.openListEditorModal("proxy.bypass", "System Proxy Bypass List", cfg.Proxy.Bypass, nil)
-		case 4:
-			return m, m.reapplySysProxyCmd()
 		case 5:
+			m.openTextEditModal("proxy.guard_interval_sec", "Proxy Guard Interval (sec)", "Polling interval 5..3600 sec (default 30)", strconv.Itoa(cfg.Proxy.GuardIntervalSec))
+		case 6:
+			return m, m.reapplySysProxyCmd()
+		case 7:
 			m.promptResetSettings("Proxy")
 		}
 	case catSubscription:
 		switch m.settings.itemIdx {
-		case 0:
+		case 0, 3, 5:
 			return m.toggleSettingsItem()
 		case 1:
 			m.openTextEditModal("subscription.timeout_sec", "Download Timeout (sec)", "Positive integer seconds (default 60)", strconv.Itoa(cfg.Subscription.TimeoutSec))
 		case 2:
 			m.openTextEditModal("subscription.user_agent", "Subscription User-Agent", "e.g. clash-verge/v2.4.2", cfg.Subscription.UserAgent)
-		case 3:
+		case 4:
+			m.openTextEditModal("subscription.update_interval_min", "Global Update Interval (min)", "0 (off) or 15..43200 min (default 1440 = 24h)", strconv.Itoa(cfg.Subscription.UpdateIntervalMin))
+		case 6:
+			m.openTextEditModal("subscription.geo_update_interval_hours", "GeoData Update Interval (hr)", "Positive hours 1..720 (default 168 = 7d)", strconv.Itoa(cfg.Subscription.GeoUpdateIntervalHours))
+		case 7:
 			m.promptResetSettings("Subscription")
 		}
 	case catTest:
@@ -406,7 +419,7 @@ func (m Model) activateSettingsItem() (Model, tea.Cmd) {
 		case 1:
 			m.openTextEditModal("test.timeout_ms", "Probe Timeout (ms)", "Per-node timeout in ms (default 5000)", strconv.Itoa(cfg.Test.TimeoutMs))
 		case 2:
-			m.openTextEditModal("test.concurrency", "Probe Concurrency", "Recommended 1..64 (default 8)", strconv.Itoa(cfg.Test.Concurrency))
+			m.openTextEditModal("test.concurrency", "Probe Concurrency", "Recommended 1..128 (default 8)", strconv.Itoa(cfg.Test.Concurrency))
 		case 3:
 			m.promptResetSettings("Test")
 		}
@@ -460,6 +473,9 @@ func (m Model) activateSettingsItem() (Model, tea.Cmd) {
 			return m.startProvidersUpdate()
 		case 4:
 			return m.startSubscriptionsUpdate()
+		case 5:
+			m.setToast("Flushing FakeIP & DNS cache...", toastInfo)
+			return m, m.flushDNSCmd()
 		}
 	}
 	return m, nil
@@ -470,115 +486,7 @@ func (m Model) applySettingsEdit(fieldID, val string, listIdx int) (Model, tea.C
 	if cfg == nil {
 		return m, nil
 	}
-	candidate := cloneConfig(cfg)
-
-	switch fieldID {
-	case "core.mixed_port":
-		port, err := strconv.Atoi(val)
-		if err != nil {
-			m.setToast("Port must be an integer", toastErr)
-			return m, nil
-		}
-		candidate.Core.MixedPort = port
-		if err := candidate.NormalizeAndValidate(); err != nil {
-			m.setToast(err.Error(), toastErr)
-			return m, nil
-		}
-		*cfg = *candidate
-		m.settings.markDirty("core")
-		return m, m.autoSaveSettingsCmd("core")
-	case "core.binary":
-		candidate.Core.Binary = val
-		if err := candidate.NormalizeAndValidate(); err != nil {
-			m.setToast(err.Error(), toastErr)
-			return m, nil
-		}
-		*cfg = *candidate
-		m.settings.markDirty("core")
-		return m, m.autoSaveSettingsCmd("core")
-	case "core.workdir":
-		candidate.Core.Workdir = val
-		if err := candidate.NormalizeAndValidate(); err != nil {
-			m.setToast(err.Error(), toastErr)
-			return m, nil
-		}
-		*cfg = *candidate
-		m.settings.markDirty("core")
-		return m, m.autoSaveSettingsCmd("core")
-	case "core.config":
-		candidate.Core.Config = val
-		if err := candidate.NormalizeAndValidate(); err != nil {
-			m.setToast(err.Error(), toastErr)
-			return m, nil
-		}
-		*cfg = *candidate
-		m.settings.markDirty("core")
-		return m, m.autoSaveSettingsCmd("core")
-	case "api.socket":
-		candidate.API.Socket = val
-		if err := candidate.NormalizeAndValidate(); err != nil {
-			m.setToast(err.Error(), toastErr)
-			return m, nil
-		}
-		*cfg = *candidate
-		m.settings.markDirty("core")
-		return m, m.autoSaveSettingsCmd("core")
-	case "api.secret":
-		cfg.API.Secret = val
-		m.settings.markDirty("core")
-		return m, m.autoSaveSettingsCmd("core")
-	case "subscription.timeout_sec":
-		sec, err := strconv.Atoi(val)
-		if err != nil || sec <= 0 {
-			m.setToast("Timeout must be a positive integer", toastErr)
-			return m, nil
-		}
-		cfg.Subscription.TimeoutSec = sec
-		m.settings.markDirty("subscription")
-		return m, m.autoSaveSettingsCmd("subscription")
-	case "subscription.user_agent":
-		if val == "" {
-			m.setToast("User-Agent must not be empty", toastErr)
-			return m, nil
-		}
-		cfg.Subscription.UserAgent = val
-		m.settings.markDirty("subscription")
-		return m, m.autoSaveSettingsCmd("subscription")
-	case "test.url":
-		if !strings.HasPrefix(val, "http://") && !strings.HasPrefix(val, "https://") {
-			m.setToast("Probe URL must start with http:// or https://", toastErr)
-			return m, nil
-		}
-		cfg.Test.URL = val
-		m.settings.markDirty("test")
-		return m, m.autoSaveSettingsCmd("test")
-	case "test.timeout_ms":
-		ms, err := strconv.Atoi(val)
-		if err != nil || ms < 100 {
-			m.setToast("Probe timeout must be >= 100 ms", toastErr)
-			return m, nil
-		}
-		cfg.Test.TimeoutMs = ms
-		m.settings.markDirty("test")
-		return m, m.autoSaveSettingsCmd("test")
-	case "test.concurrency":
-		c, err := strconv.Atoi(val)
-		if err != nil || c < 1 || c > 64 {
-			m.setToast("Concurrency must be 1..64", toastErr)
-			return m, nil
-		}
-		cfg.Test.Concurrency = c
-		m.settings.markDirty("test")
-		return m, m.autoSaveSettingsCmd("test")
-	case "service.label":
-		if val == "" {
-			m.setToast("Service label must not be empty", toastErr)
-			return m, nil
-		}
-		cfg.Service.Label = val
-		m.settings.markDirty("service")
-		return m, m.autoSaveSettingsCmd("service")
-	case "proxy.bypass.item":
+	if fieldID == "proxy.bypass.item" {
 		if val != "" && listIdx >= 0 && listIdx < len(cfg.Proxy.Bypass) {
 			cfg.Proxy.Bypass[listIdx] = val
 			m.settings.markDirty("proxy")
@@ -589,7 +497,17 @@ func (m Model) applySettingsEdit(fieldID, val string, listIdx int) (Model, tea.C
 		}
 		return m, m.autoSaveSettingsCmd("proxy")
 	}
-	return m, nil
+
+	spec, err := cfg.SetField(fieldID, val)
+	if err != nil {
+		if spec.Key == "" {
+			return m, nil
+		}
+		m.setToast(err.Error(), toastErr)
+		return m, nil
+	}
+	m.settings.markDirty(spec.Section)
+	return m, m.autoSaveSettingsCmd(spec.Section)
 }
 
 func (m Model) resetSettingsCategoryAndSave() (Model, tea.Cmd) {
@@ -679,6 +597,7 @@ func (m Model) saveSettingsCmd() tea.Cmd {
 
 func (m Model) reapplySysProxyCmd() tea.Cmd {
 	sys := m.deps.SysProxy
+	statePath := m.deps.Paths.AutonomyStateFile
 	ctx := m.ctx
 	return func() tea.Msg {
 		if sys == nil {
@@ -691,6 +610,7 @@ func (m Model) reapplySysProxyCmd() tea.Cmd {
 		if err != nil {
 			return actionResultMsg{toast: "Re-apply SysProxy failed: " + err.Error(), kind: toastErr}
 		}
+		_ = autonomy.SetDesiredProxy(statePath, true)
 		return actionResultMsg{toast: fmt.Sprintf("Re-applied SysProxy (%s)", strings.Join(svcs, ", ")), kind: toastSuccess, refreshFast: true}
 	}
 }
@@ -1420,8 +1340,10 @@ func (m Model) renderSettingsRightPane(width, height int, focused bool) string {
 			rowLine(1, "socks", boolCheck(cfg.Proxy.Socks), "Also configure SOCKS5 proxy"),
 			rowLine(2, "services", svcDisp, "[Enter] Select"),
 			rowLine(3, "bypass", bypassDisp, "[Enter] Edit list"),
-			actionRow(4, "[ ↻ Re-apply System Proxy (Off -> On) ]", "", false),
-			actionRow(5, "[ ↺ Reset Proxy to Defaults ]", "", false),
+			rowLine(4, "guard", boolCheck(cfg.Proxy.Guard), "Auto-heal proxy drift (anti-clobber)"),
+			rowLine(5, "guard_sec", fmt.Sprintf("[ %d ]", cfg.Proxy.GuardIntervalSec), "Guard check interval (5..3600s)"),
+			actionRow(6, "[ ↻ Re-apply System Proxy (Off -> On) ]", "", false),
+			actionRow(7, "[ ↺ Reset Proxy to Defaults ]", "", false),
 		)
 		footerHint = "[←/Esc]Categories  [Enter/Space]Edit or Run  [a]Re-apply"
 
@@ -1431,7 +1353,11 @@ func (m Model) renderSettingsRightPane(width, height int, focused bool) string {
 			rowLine(0, "proxy_mode", fmt.Sprintf("< %s >", cfg.Subscription.ProxyMode), "(auto/direct/force)"),
 			rowLine(1, "timeout_sec", fmt.Sprintf("[ %d ]", cfg.Subscription.TimeoutSec), "(sec)"),
 			rowLine(2, "user_agent", cfg.Subscription.UserAgent, ""),
-			actionRow(3, "[ ↺ Reset Subscription to Defaults ]", "", false),
+			rowLine(3, "auto_update", boolCheck(cfg.Subscription.AutoUpdate), "Background subscription updates"),
+			rowLine(4, "interval_min", fmt.Sprintf("[ %d ]", cfg.Subscription.UpdateIntervalMin), "(0=off or 15..43200m)"),
+			rowLine(5, "geo_auto", boolCheck(cfg.Subscription.GeoAutoUpdate), "Low-freq GeoData refresh (off by default)"),
+			rowLine(6, "geo_hours", fmt.Sprintf("[ %d ]", cfg.Subscription.GeoUpdateIntervalHours), "(1..720 hours)"),
+			actionRow(7, "[ ↺ Reset Subscription to Defaults ]", "", false),
 		)
 		footerHint = "Note: auto tries direct first, then falls back to local proxy."
 
@@ -1615,6 +1541,7 @@ func (m Model) renderSettingsRightPane(width, height int, focused bool) string {
 			rowLine(2, "GeoData", geoVal, geoNote),
 			rowLine(3, "Providers", provVal, provNote),
 			rowLine(4, "Subscriptions", subVal, subNote),
+			actionRow(5, "[ ✦ Flush FakeIP & DNS Cache ]", "[F]", false),
 		)
 
 		clashctlVer := strings.TrimSpace(m.snap.ClashctlVersion)
@@ -1659,7 +1586,18 @@ func (m Model) renderSettingsRightPane(width, height int, focused bool) string {
 		if m.settings.geoUpdateErr != "" {
 			extraInfo = append(extraInfo, "  GeoData error    : "+m.theme.Red.Render(truncateVisual(m.settings.geoUpdateErr, max(innerW-22, 16))))
 		}
-		footerHint = "[←/Esc]Categories  [Enter]Run  [c]Check  [U]Upgrade  [u]Geo  [p]Prov  [s]Subs"
+		if st, err := autonomy.LoadState(m.deps.Paths.AutonomyStateFile); err == nil && st != nil {
+			sup := "inactive"
+			if autonomy.IsSupervisorActive(st, nil) {
+				sup = fmt.Sprintf("active (pid %d)", st.SupervisorPID)
+			}
+			desired := st.DesiredProxy
+			if desired == "" {
+				desired = "unset"
+			}
+			extraInfo = append(extraInfo, fmt.Sprintf("  Autonomy         : %s · desired=%s · guard=%v", sup, desired, cfg.Proxy.Guard))
+		}
+		footerHint = "[←/Esc]Categories  [Enter]Run  [c]Check  [U]Upgrade  [u]Geo  [p]Prov  [s]Subs  [F]FlushDNS"
 	}
 
 	if width <= 80 {
@@ -1700,16 +1638,4 @@ func boolCheck(b bool) string {
 		return "[✓]"
 	}
 	return "[ ]"
-}
-
-func cycleString(cur string, choices []string) string {
-	if len(choices) == 0 {
-		return cur
-	}
-	for i, c := range choices {
-		if c == cur {
-			return choices[(i+1)%len(choices)]
-		}
-	}
-	return choices[0]
 }

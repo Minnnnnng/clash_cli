@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,22 +18,26 @@ import (
 
 // ProfileSummary describes a configured profile along with its live node count.
 type ProfileSummary struct {
-	Name      string
-	Type      string
-	URL       string
-	File      string
-	Updated   int64
-	Nodes     int
-	IsCurrent bool
-	Extra     config.ProfileExtra
+	Name                 string
+	Type                 string
+	URL                  string
+	File                 string
+	Updated              int64
+	Nodes                int
+	IsCurrent            bool
+	OptionIntervalMin    int
+	EffectiveIntervalMin int
+	IntervalSource       string
+	Extra                config.ProfileExtra
 }
 
 // UpdateOptions configures remote subscription updates.
 type UpdateOptions struct {
-	ProxyMode    string
-	IgnoreScript bool
-	DirectClient *http.Client
-	ProxyClient  *http.Client
+	ProxyMode       string
+	IgnoreScript    bool
+	SkipIfUnchanged bool
+	DirectClient    *http.Client
+	ProxyClient     *http.Client
 }
 
 // UpdateResult summarizes the outcome of updating a remote subscription profile.
@@ -41,6 +46,7 @@ type UpdateResult struct {
 	OldNodes   int
 	NewNodes   int
 	Reloaded   bool
+	Unchanged  bool
 	UsedProxy  bool
 	BackupName string
 	Warnings   []string
@@ -294,15 +300,19 @@ func (m *Manager) List() ([]ProfileSummary, error) {
 				}
 			}
 		}
+		effMin, effSrc, _ := p.EffectiveUpdateIntervalMin(m.cfg.Subscription)
 		summaries = append(summaries, ProfileSummary{
-			Name:      p.Name,
-			Type:      p.Type,
-			URL:       p.URL,
-			File:      p.File,
-			Updated:   p.Updated,
-			Nodes:     nodes,
-			IsCurrent: isCurrentProfile(pf, p),
-			Extra:     p.Extra,
+			Name:                 p.Name,
+			Type:                 p.Type,
+			URL:                  p.URL,
+			File:                 p.File,
+			Updated:              p.Updated,
+			Nodes:                nodes,
+			IsCurrent:            isCurrentProfile(pf, p),
+			OptionIntervalMin:    p.Option.UpdateInterval,
+			EffectiveIntervalMin: effMin,
+			IntervalSource:       effSrc,
+			Extra:                p.Extra,
 		})
 	}
 	return summaries, nil
@@ -410,7 +420,11 @@ func (m *Manager) Update(ctx context.Context, name string, opts UpdateOptions) (
 	liveProfilePath := filepath.Join(m.paths.ProfilesDir, p.File)
 
 	oldNodes := 0
+	var existingBody []byte
+	var hasExistingBody bool
 	if existingData, readErr := os.ReadFile(liveProfilePath); readErr == nil {
+		existingBody = existingData
+		hasExistingBody = true
 		if n, _, _, _, _, countErr := CountSummary(existingData); countErr == nil {
 			oldNodes = n
 		}
@@ -426,9 +440,6 @@ func (m *Manager) Update(ctx context.Context, name string, opts UpdateOptions) (
 	if err != nil {
 		return nil, fmt.Errorf("download subscription %q: %w", p.Name, err)
 	}
-	if err := ValidateClashYAML(body); err != nil {
-		return nil, fmt.Errorf("validate downloaded profile %q: %w", p.Name, err)
-	}
 
 	newNodes, _, _, _, _, err := CountSummary(body)
 	if err != nil {
@@ -438,6 +449,31 @@ func (m *Manager) Update(ctx context.Context, name string, opts UpdateOptions) (
 	rtBytes, warnings, err := m.buildAndValidateCandidate(p, body, opts.IgnoreScript)
 	if err != nil {
 		return nil, err
+	}
+
+	targetRuntime := m.targetRuntimeConfig()
+	if opts.SkipIfUnchanged && hasExistingBody && bytes.Equal(existingBody, body) {
+		runtimeUnchanged := !isCurrent
+		if isCurrent {
+			if existingRT, rtReadErr := os.ReadFile(targetRuntime); rtReadErr == nil && bytes.Equal(existingRT, rtBytes) {
+				runtimeUnchanged = true
+			}
+		}
+		if runtimeUnchanged {
+			p.Updated = time.Now().Unix()
+			p.Extra = mergeSubscriptionUserInfo(p.Extra, rawUserInfo)
+			if err := config.SaveProfiles(m.paths.ProfilesFile, pf); err != nil {
+				return nil, fmt.Errorf("save profiles.yaml: %w", err)
+			}
+			return &UpdateResult{
+				Name:      p.Name,
+				OldNodes:  oldNodes,
+				NewNodes:  newNodes,
+				Unchanged: true,
+				UsedProxy: usedProxy,
+				Warnings:  warnings,
+			}, nil
+		}
 	}
 
 	backup, err := CreateBackup(m.paths, p.File)
@@ -456,7 +492,6 @@ func (m *Manager) Update(ctx context.Context, name string, opts UpdateOptions) (
 		return nil, fmt.Errorf("save profiles.yaml: %w", err)
 	}
 
-	targetRuntime := m.targetRuntimeConfig()
 	if isCurrent {
 		if err := enhance.WriteRuntimeConfigAtomic(targetRuntime, rtBytes, nil); err != nil {
 			_ = RestoreBackup(ctx, m.paths, backup.Name, nil, nil)
@@ -511,6 +546,36 @@ func (m *Manager) UpdateAll(ctx context.Context, opts UpdateOptions) ([]*UpdateR
 		results = append(results, res)
 	}
 	return results, errors.Join(errs...)
+}
+
+// SetInterval validates and updates option.update_interval for the named remote profile.
+func (m *Manager) SetInterval(name string, intervalMin int) (*config.Profile, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("profile name must not be empty")
+	}
+	if err := config.ValidateProfileIntervalMin(intervalMin); err != nil {
+		return nil, err
+	}
+
+	pf, err := config.LoadProfiles(m.paths.ProfilesFile)
+	if err != nil {
+		return nil, fmt.Errorf("load profiles: %w", err)
+	}
+	p, idx := pf.Find(name)
+	if idx < 0 {
+		return nil, fmt.Errorf("profile %q not found", name)
+	}
+	if p.Type != "remote" {
+		return nil, fmt.Errorf("cannot set auto-update interval on local profile %q", p.Name)
+	}
+
+	p.Option.UpdateInterval = intervalMin
+	if err := config.SaveProfiles(m.paths.ProfilesFile, pf); err != nil {
+		return nil, fmt.Errorf("save profiles.yaml: %w", err)
+	}
+	cp := *p
+	return &cp, nil
 }
 
 func (m *Manager) buildAndValidateCandidate(prof *config.Profile, body []byte, ignoreScript bool) ([]byte, []string, error) {

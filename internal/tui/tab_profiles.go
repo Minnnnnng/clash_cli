@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"clashctl/internal/autonomy"
 	"clashctl/internal/config"
 	"clashctl/internal/mihomo"
 	"clashctl/internal/obs"
@@ -153,6 +155,10 @@ func (m Model) handleProfilesKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			}
 		case "e":
 			return m, m.openMergeEditorCmd()
+		case "i":
+			if p, ok := m.selectedProfile(); ok {
+				return m.openProfileIntervalModal(p)
+			}
 		case "r":
 			return m, m.loadProfilesCmd()
 		}
@@ -239,6 +245,7 @@ func (m *Model) openProfileActionMenu(p profile.ProfileSummary) {
 		[]actionMenuItem{
 			{ID: "activate", Label: "Activate & Reload Profile", Key: "enter"},
 			{ID: "update", Label: "Update Subscription", Key: "u", Disabled: updateDisabled, Hint: updateHint},
+			{ID: "interval", Label: "Set Auto-Update Interval", Key: "i", Disabled: updateDisabled, Hint: updateHint},
 			{ID: "diff", Label: "Diff vs Latest Backup", Key: "d"},
 			{ID: "backup", Label: "Create Config Backup", Key: "b"},
 			{ID: "merge", Label: "Edit Merge.yaml ($EDITOR)", Key: "e"},
@@ -274,6 +281,89 @@ func (m Model) updateProfileByName(name string) (Model, tea.Cmd) {
 	}
 	m.setToast(fmt.Sprintf("Updating %q...", name), toastInfo)
 	return m, m.updateProfileCmd(name)
+}
+
+type profileIntervalSetter interface {
+	SetInterval(name string, intervalMin int) (*config.Profile, error)
+}
+
+func (m Model) openProfileIntervalModal(p profile.ProfileSummary) (Model, tea.Cmd) {
+	if p.Type != "remote" {
+		m.setToast("Auto-update interval applies only to remote profiles", toastWarn)
+		return m, nil
+	}
+	cur := "default"
+	if p.OptionIntervalMin < 0 {
+		cur = "off"
+	} else if p.OptionIntervalMin > 0 {
+		cur = strconv.Itoa(p.OptionIntervalMin)
+	}
+	m.openTextEditModal(
+		"profile.interval:"+p.Name,
+		"Auto-Update Interval ("+p.Name+")",
+		"Minutes (15..43200), 'default' (global), or 'off'",
+		cur,
+	)
+	return m, nil
+}
+
+func (m Model) openProfileIntervalModalByName(name string) (Model, tea.Cmd) {
+	for _, it := range m.profiles.items {
+		if it.Name == name {
+			return m.openProfileIntervalModal(it)
+		}
+	}
+	return m, nil
+}
+
+func (m Model) applyProfileIntervalEdit(name, rawVal string) (Model, tea.Cmd) {
+	s := strings.ToLower(strings.TrimSpace(rawVal))
+	var intervalMin int
+	switch s {
+	case "", "default", "global":
+		intervalMin = 0
+	case "off", "disable", "disabled":
+		intervalMin = -1
+	default:
+		v, err := strconv.Atoi(s)
+		if err != nil {
+			m.setToast("Interval must be minutes (15..43200), 'default', or 'off'", toastErr)
+			return m, nil
+		}
+		if err := config.ValidateProfileIntervalMin(v); err != nil {
+			m.setToast(err.Error(), toastErr)
+			return m, nil
+		}
+		intervalMin = v
+	}
+
+	profMgr := m.deps.Profile
+	profilesFile := m.deps.Paths.ProfilesFile
+	return m, func() tea.Msg {
+		if setter, ok := profMgr.(profileIntervalSetter); ok && profMgr != nil {
+			if _, err := setter.SetInterval(name, intervalMin); err != nil {
+				return actionResultMsg{toast: "Set interval failed: " + err.Error(), kind: toastErr}
+			}
+		} else {
+			pf, err := config.LoadProfiles(profilesFile)
+			if err != nil {
+				return actionResultMsg{toast: "Load profiles failed: " + err.Error(), kind: toastErr}
+			}
+			p, idx := pf.Find(name)
+			if idx < 0 {
+				return actionResultMsg{toast: fmt.Sprintf("Profile %q not found", name), kind: toastErr}
+			}
+			p.Option.UpdateInterval = intervalMin
+			if err := config.SaveProfiles(profilesFile, pf); err != nil {
+				return actionResultMsg{toast: "Save profiles failed: " + err.Error(), kind: toastErr}
+			}
+		}
+		return actionResultMsg{
+			toast:         fmt.Sprintf("Updated auto-update interval for %q", name),
+			kind:          toastSuccess,
+			reloadProfile: true,
+		}
+	}
 }
 
 func (m *Model) promptDeleteProfile(name string) {
@@ -846,6 +936,29 @@ func (m Model) renderProfilesRightPane(width, height int, focused bool) string {
 		}
 		lines = append(lines, fmt.Sprintf("Traffic: %s / %s (%.1f%%)", obs.FormatBytes(used), obs.FormatBytes(p.Extra.Total), pct))
 	}
+	if p.Type == "remote" {
+		subCfg := config.SubscriptionConfig{AutoUpdate: true, UpdateIntervalMin: 1440}
+		if m.settings.working != nil {
+			subCfg = m.settings.working.Subscription
+		}
+		effMin := p.EffectiveIntervalMin
+		effSrc := p.IntervalSource
+		if effSrc == "" {
+			prof := config.Profile{Name: p.Name, Type: p.Type, URL: p.URL, Option: opt}
+			effMin, effSrc, _ = prof.EffectiveUpdateIntervalMin(subCfg)
+		}
+		policy := formatTUIIntervalPolicy(effMin, effSrc)
+		if st, err := autonomy.LoadState(m.deps.Paths.AutonomyStateFile); err == nil && st != nil {
+			if subSt, ok := st.Subscriptions[p.Name]; ok && subSt.LastOutcome != "" {
+				if subSt.LastOutcome == "failed" && subSt.LastError != "" {
+					policy += " · last: failed (" + truncateVisual(subSt.LastError, 20) + ")"
+				} else {
+					policy += " · last: " + subSt.LastOutcome
+				}
+			}
+		}
+		lines = append(lines, truncateVisual("AutoUpd: "+policy, innerW))
+	}
 	lines = append(lines,
 		truncateVisual(enhLine, innerW),
 		m.theme.Dim.Render(strings.Repeat("─", innerW)),
@@ -928,4 +1041,17 @@ func emptyOrDash(s string) string {
 		return "-"
 	}
 	return s
+}
+
+func formatTUIIntervalPolicy(effMin int, source string) string {
+	switch source {
+	case "global-off":
+		return "off (global disabled)"
+	case "off":
+		return "off"
+	case "default":
+		return fmt.Sprintf("%dm (default)", effMin)
+	default:
+		return fmt.Sprintf("%dm", effMin)
+	}
 }

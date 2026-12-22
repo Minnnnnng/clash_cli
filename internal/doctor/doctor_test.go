@@ -8,8 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"clashctl/internal/autonomy"
 	"clashctl/internal/config"
 	"clashctl/internal/core"
+	"clashctl/internal/sysproxy"
 )
 
 type mockAPI struct {
@@ -360,5 +362,152 @@ func TestDoctor_GeoDataPrefersConfigWorkdir(t *testing.T) {
 	m := resultMap(t, New(in).RunAll(context.Background()))
 	if m["geo data"].Status != Warn || !strings.Contains(m["geo data"].Detail, customWorkdir) {
 		t.Fatalf("expected geo data check to inspect customWorkdir %s, got %+v", customWorkdir, m["geo data"])
+	}
+}
+
+type mockPortAwareSystem struct {
+	*mockSystem
+	portOwners map[int]*core.PortOwner
+}
+
+func (m *mockPortAwareSystem) CheckPortConflict(ctx context.Context, port int) (*core.PortOwner, error) {
+	if m.portOwners != nil {
+		return m.portOwners[port], nil
+	}
+	return m.mockSystem.CheckPortConflict(ctx, port)
+}
+
+type mockProxyFixer struct {
+	statuses []sysproxy.ServiceStatus
+	onCalls  int
+}
+
+func (m *mockProxyFixer) On(_ context.Context) ([]string, error) {
+	m.onCalls++
+	for i := range m.statuses {
+		m.statuses[i].HTTP = sysproxy.ProtoState{Enabled: true, Server: "127.0.0.1", Port: 7897}
+		m.statuses[i].HTTPS = sysproxy.ProtoState{Enabled: true, Server: "127.0.0.1", Port: 7897}
+		m.statuses[i].SOCKS = sysproxy.ProtoState{Enabled: true, Server: "127.0.0.1", Port: 7897}
+	}
+	return []string{"Wi-Fi"}, nil
+}
+
+func (m *mockProxyFixer) Status(_ context.Context) ([]sysproxy.ServiceStatus, error) {
+	return m.statuses, nil
+}
+
+func TestDoctor_Fix_PermissionsStaleFilesAndSafeProxyDrift(t *testing.T) {
+	in, baseSys := setupHealthyEnv(t)
+	sys := &mockPortAwareSystem{
+		mockSystem: baseSys,
+		portOwners: map[int]*core.PortOwner{
+			7897: {PID: 1234, Command: "mihomo", User: "alice"},
+			// 7890 has nil owner -> dead port drift
+		},
+	}
+	in.System = sys
+
+	// Introduce deterministic issues: 0755 ConfigDir & StateDir, missing LogsDir, stale socket, zombie core.pid, dead-port proxy drift.
+	if err := os.Chmod(in.Paths.ConfigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(in.Paths.StateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(in.Paths.LogsDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(in.Paths.PIDFile, []byte("999999\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(in.Paths.SocketPath, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate API down during stale socket fix first, then verify proxy fix separately.
+	in.API = &mockAPI{err: errors.New("connection refused")}
+	in.CleanStaleSocket = func(p string) error { return os.Remove(p) }
+	in.ProcessAlive = func(int) bool { return false }
+	fixer := &mockProxyFixer{
+		statuses: []sysproxy.ServiceStatus{
+			{Name: "Wi-Fi", HTTP: sysproxy.ProtoState{Enabled: true, Server: "127.0.0.1", Port: 7890}},
+		},
+	}
+	in.ProxyFixer = fixer
+
+	fixes, _ := New(in).Fix(context.Background())
+	if fixer.onCalls != 0 {
+		t.Fatalf("must NOT touch proxy or start core while API is offline; onCalls=%d", fixer.onCalls)
+	}
+	if _, err := os.Stat(in.Paths.SocketPath); !os.IsNotExist(err) {
+		t.Fatalf("expected stale socket removed")
+	}
+	if _, err := os.Stat(in.Paths.PIDFile); !os.IsNotExist(err) {
+		t.Fatalf("expected zombie core.pid removed")
+	}
+	for _, dir := range []string{in.Paths.ConfigDir, in.Paths.StateDir} {
+		info, err := os.Stat(dir)
+		if err != nil || info.Mode().Perm() != 0o700 {
+			t.Fatalf("expected %s fixed to 0700, got %v (err=%v)", dir, info, err)
+		}
+	}
+	if len(fixes) < 5 {
+		t.Fatalf("expected at least 5 fix actions, got %+v", fixes)
+	}
+
+	// Now bring API online with dead-port drift -> should repair proxy!
+	in.API = &mockAPI{ver: "v1.19.0"}
+	fixes, _ = New(in).Fix(context.Background())
+	if fixer.onCalls != 1 {
+		t.Fatalf("expected dead-port proxy drift to be fixed once, got %d (fixes=%+v)", fixer.onCalls, fixes)
+	}
+
+	// Now simulate active third-party proxy on port 8888 -> MUST NOT overwrite!
+	sys.portOwners[8888] = &core.PortOwner{PID: 5555, Command: "Charles"}
+	fixer.statuses = []sysproxy.ServiceStatus{
+		{Name: "Wi-Fi", HTTP: sysproxy.ProtoState{Enabled: true, Server: "127.0.0.1", Port: 8888}},
+	}
+	fixes, _ = New(in).Fix(context.Background())
+	if fixer.onCalls != 1 {
+		t.Fatalf("must NOT overwrite active third-party proxy port 8888; onCalls=%d fixes=%+v", fixer.onCalls, fixes)
+	}
+	foundSkip := false
+	for _, f := range fixes {
+		if f.Target == "system proxy" && f.Status == "skipped" && strings.Contains(f.Detail, "Charles") {
+			foundSkip = true
+		}
+	}
+	if !foundSkip {
+		t.Fatalf("expected skipped fix action mentioning Charles, got %+v", fixes)
+	}
+}
+
+func TestDoctor_AutonomyStateWarnings(t *testing.T) {
+	in, _ := setupHealthyEnv(t)
+	if err := autonomy.SaveState(in.Paths.AutonomyStateFile, &autonomy.State{
+		DesiredProxy: autonomy.DesiredProxyOn,
+		Guard: autonomy.GuardState{
+			SkippedConflicts: map[string]string{"Wi-Fi": "HTTP=127.0.0.1:8888"},
+		},
+		Subscriptions: map[string]autonomy.SubUpdateState{
+			"main": {LastOutcome: "failed", LastError: "dial timeout"},
+		},
+		GeoData: autonomy.GeoUpdateState{
+			LastOutcome: "failed",
+			LastError:   "http 503",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	m := resultMap(t, New(in).RunAll(context.Background()))
+	if m["system proxy"].Status != Warn || !strings.Contains(m["system proxy"].Detail, "127.0.0.1:8888") {
+		t.Fatalf("expected system proxy warn from autonomy conflict, got %+v", m["system proxy"])
+	}
+	if m["profile & scripts"].Status != Warn || !strings.Contains(m["profile & scripts"].Detail, "dial timeout") {
+		t.Fatalf("expected profile warn from autonomy sub failure, got %+v", m["profile & scripts"])
+	}
+	if m["geo data"].Status != Warn || !strings.Contains(m["geo data"].Detail, "http 503") {
+		t.Fatalf("expected geo data warn from autonomy geo failure, got %+v", m["geo data"])
 	}
 }
