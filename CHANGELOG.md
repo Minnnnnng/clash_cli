@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **M3 (`v1.2`) Controlled TUN, LaunchDaemon & DNS Safety**:
+  - Added dual-mode `launchd` support (`service.ModeUser` / `service.ModeSystem`, `clashctl service enable|disable --system`), dual-install detection in `service status` and `doctor`.
+  - Added `proxy.auto_off_on_tun` config key for automatic system proxy coordination when toggling TUN.
+  - Added macOS DNS backup/restore (`internal/sysproxy/dns.go`), automatic capture on `tun on`, restore on `tun off`, and manual `clashctl dns restore [--json]`.
+  - Added field-level DNS override warnings in `enhance.BuildRuntimeConfig` when merge files modify sensitive profile `dns` fields.
+- **M4 (`v1.3`) Routing Diagnostics, Declarative Rules & Smarter `test`**:
+  - Extended `mihomo.Client` with `Rules` (`GET /rules`), `DNSQuery` (`GET /dns/query`), and `GroupDelay` (`GET /group/{name}/delay`).
+  - Added `clashctl rules [--filter]`, `clashctl dns query <domain> [--type]`, `clashctl trace <domain>`, and `clashctl rule list|add|remove` backed by persistent `~/.config/clashctl/profiles/clashctl-rules.yaml`.
+  - Added `--network tcp|udp` and `--filter` to `clashctl connections`, plus `[n]` TCP/UDP protocol filter cycling in TUI `Inspect -> Connections`.
+  - Enhanced `clashctl test` with `--filter`, `--retry`, `--select`, and `--max-rate`.
+- **M5 (`v1.4`) Composable Ecosystem Primitives**:
+  - Added `clashctl run -- <command...>` for single-command proxy env injection (`http_proxy`, `https_proxy`, `all_proxy`, `no_proxy`).
+  - Added `clashctl status --oneline` for SketchyBar / SwiftBar / tmux status bars.
+  - Added `clashctl export [--redact-secrets] [-o path]` for dotfiles-friendly config export.
+
+## [1.1.0] - 2026-12-22
+
+### Added
 - **In-Process `boot` Autonomy Scheduler (`internal/autonomy`)**: Reuses the existing `clashctl boot` supervisor loop with `os.Stat` (`ModTime + Size`) zero-allocation config hot-reloading, runtime state persistence in `~/.local/state/clashctl/autonomy.json`, and a 2 MiB rotating audit log (`~/.local/state/clashctl/logs/autonomy.log`).
 - **Low-Memory Subprocess Isolation**: `boot` delegates due subscription updates to a short-lived `clashctl profile update <name> --if-changed --json` child process so TLS certificate pools and `yaml.v3` AST allocations are reclaimed by macOS upon exit (`subscription.geo_auto_update` defaults to `false`).
 - **Intent-Aware System Proxy Guard**: Configurable via `proxy.guard` (default `true`) and `proxy.guard_interval_sec` (default `30`); respects `desired_proxy` set by `clashctl on/off` and TUI `[p]`, avoids redundant `networksetup` writes when aligned, and skips third-party active proxies without clobbering.

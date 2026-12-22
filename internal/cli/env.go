@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -329,4 +330,37 @@ func isCharDevice(w io.Writer) bool {
 		return false
 	}
 	return info.Mode()&os.ModeCharDevice != 0
+}
+
+func newRunCmd(app *App) *cobra.Command {
+	return &cobra.Command{
+		Use:   "run -- <command...>",
+		Short: "Execute a command with local proxy environment variables injected",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			port := app.Config.Core.MixedPort
+			httpURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+			socksURL := fmt.Sprintf("socks5://127.0.0.1:%d", port)
+			noProxy := strings.Join(app.Config.Proxy.Bypass, ",")
+
+			child := exec.CommandContext(cmd.Context(), args[0], args[1:]...)
+			child.Stdin = os.Stdin
+			child.Stdout = app.Out
+			child.Stderr = app.ErrOut
+			env := append([]string{}, os.Environ()...)
+			env = append(env,
+				"http_proxy="+httpURL,
+				"https_proxy="+httpURL,
+				"all_proxy="+socksURL,
+				"HTTP_PROXY="+httpURL,
+				"HTTPS_PROXY="+httpURL,
+				"ALL_PROXY="+socksURL,
+			)
+			if noProxy != "" {
+				env = append(env, "no_proxy="+noProxy, "NO_PROXY="+noProxy)
+			}
+			child.Env = env
+			return child.Run()
+		},
+	}
 }

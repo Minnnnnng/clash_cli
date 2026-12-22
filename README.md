@@ -69,18 +69,19 @@ clashctl service enable
 | 命令 | 说明 |
 | --- | --- |
 | `clashctl start` / `stop` / `restart` | 启动、停止（同时关闭系统代理）、重建配置并安全重启核心 |
-| `clashctl service enable\|disable\|status\|restart` | 安装、卸载、查看（支持 `--json`）与重启 `launchd` 服务 (`local.clashctl`) |
+| `clashctl service enable\|disable\|status\|restart [--system]` | 安装、卸载、查看（支持 `--json` 与双安装检测）与重启 `launchd` 服务（`--system` 安装 `/Library/LaunchDaemons` 以支持 TUN） |
 
 ### 代理、节点与策略
 | 命令 | 说明 |
 | --- | --- |
-| `clashctl on` / `off` / `status` | 开关系统代理、查看核心模式/TUN/各策略组当前节点（`status` 支持 `--json`） |
+| `clashctl on` / `off` / `status [--oneline]` | 开关系统代理、查看核心模式/TUN/各策略组当前节点（`status` 支持 `--json` 与状态栏 `--oneline`） |
 | `clashctl nodes [group] [--filter kw]` | 列出节点序号、倍率与最近延迟（支持 `--json`，管道输出自动去色） |
 | `clashctl use [group] <ID\|query>` | 按序号、精确名称或唯一子串切换节点并回读确认 |
-| `clashctl test [group] [--top 5] [--concurrency 8]` | 并发测速并输出最快节点榜单（支持 `--json`，`Ctrl+C` 随时中断） |
+| `clashctl test [group] [--top 5] [--concurrency 8] [--filter kw] [--retry n] [--select] [--max-rate f]` | 并发测速（支持筛选、超时重测与自动选最快节点，`--json`，`Ctrl+C` 中断） |
 | `clashctl mode [rule\|r\|global\|g\|direct\|d]` | 查看或切换路由模式（支持 `--json`） |
-| `clashctl tun [status\|on\|off]` | 查看或切换 TUN（校验 `root` 进程并回读确认，支持 `--json`） |
+| `clashctl tun [status\|on\|off]` | 查看或切换 TUN（校验 `root` 进程、自动备份/恢复 DNS、可选 `proxy.auto_off_on_tun` 联动，支持 `--json`） |
 | `clashctl env [status\|on\|off\|init]` | 管理终端代理环境变量（`http_proxy`/`https_proxy`/`all_proxy`，支持 `--json` 与 Shell 自动集成） |
+| `clashctl run -- <command...>` | 仅对单次子进程注入 `http_proxy`/`https_proxy`/`all_proxy`/`no_proxy` |
 
 ### 订阅与配置管理
 | 命令 | 说明 |
@@ -93,16 +94,20 @@ clashctl service enable
 | `clashctl profile interval <name> [minutes\|default\|off]` | 查看或设置单个远程订阅的后台自动更新间隔（支持 `--json`） |
 | `clashctl profile diff [backup]` | 对比当前配置与上次备份的节点/策略组/规则变化（支持 `--json`） |
 | `clashctl profile backup [--list]` / `restore <name>` | 手动快照备份与回滚恢复（`backup` 与 `--list` 支持 `--json`） |
-| `clashctl config [list\|get\|set\|path]` | 检视、校验并原子更新 `config.yaml`（含 `proxy.guard*`、`subscription.*`、`ui.theme` 等全部键，支持 `--json`） |
+| `clashctl rule list\|add\|remove` | 管理独立声明式规则覆写 `clashctl-rules.yaml`（订阅更新不覆盖，支持热重载与 `--json`） |
+| `clashctl export [--redact-secrets] [-o path]` | 导出便携配置/订阅元数据/个人规则（支持脱敏用于 dotfiles 同步，支持 `--json`） |
+| `clashctl config [list\|get\|set\|path]` | 检视、校验并原子更新 `config.yaml`（含 `proxy.guard*`、`proxy.auto_off_on_tun`、`subscription.*`、`ui.theme` 等全部键，支持 `--json`） |
 | `clashctl providers list\|update [--type all\|proxy\|rule]` | 查看（支持 `--json`）或刷新 `proxy-providers` 与 `rule-providers` |
 
 ### 可观测性与诊断
 | 命令 | 说明 |
 | --- | --- |
 | `clashctl doctor [--fix]` | 执行 12 项全链路自诊断，可选安全自愈（`0700` 权限、stale socket/pid、死端口代理漂移，支持 `--json`） |
-| `clashctl dns flush` | 清空 `mihomo` FakeIP 缓存并尽力刷新 macOS 用户态 DNS 缓存（支持 `--json`） |
+| `clashctl dns flush\|restore\|query <domain>` | 清空 FakeIP/DNS 缓存、还原 TUN 前备份的系统 DNS、或通过核心直接查询 DNS（支持 `--json`） |
+| `clashctl rules [--filter kw]` | 查看 `mihomo` 当前生效的路由规则（支持 `--json`） |
+| `clashctl trace <domain>` | 聚合查询单个域名的 DNS 解析、命中规则与活跃连接（支持 `--json`） |
 | `clashctl log [-f] [--autonomy] [-n 50] [--level info] [--grep kw] [--file path]` | 查看 `core.log` / `autonomy.log` 历史审计日志或实时流式过滤日志 |
-| `clashctl connections [--watch] [--sort traffic\|time\|host] [--wide]` | 查看（支持 `--json`）或实时监控活跃连接 |
+| `clashctl connections [--watch] [--sort traffic\|time\|host] [--network tcp\|udp] [--filter kw] [--wide]` | 查看（支持 `--json` 与协议/关键字筛选）或实时监控活跃连接 |
 | `clashctl kill [<id> \| --domain <d> \| --all]` | 断开指定连接、域名连接或全部连接 |
 | `clashctl traffic [--watch]` | 查看当前上下行速率与累计流量（非 `--watch` 快照支持 `--json`） |
 

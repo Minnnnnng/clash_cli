@@ -30,26 +30,36 @@ func (ExecRunner) Run(ctx context.Context, name string, args ...string) ([]byte,
 	return exec.CommandContext(ctx, name, args...).CombinedOutput()
 }
 
-// StatusInfo describes the installation and runtime state of the launchd agent.
+// Mode identifies whether launchd manages a user LaunchAgent or system LaunchDaemon.
+type Mode string
+
+const (
+	ModeUser   Mode = "user"
+	ModeSystem Mode = "system"
+)
+
+// StatusInfo describes the installation and runtime state of the launchd agent or daemon.
 type StatusInfo struct {
 	Label       string
+	Mode        Mode
 	PlistPath   string
 	PlistExists bool
 	Loaded      bool
 	PID         int
 }
 
-// Manager manages a macOS launchd user agent lifecycle.
+// Manager manages a macOS launchd user agent or system daemon lifecycle.
 type Manager struct {
 	label         string
 	plistPath     string
+	mode          Mode
 	uid           int
 	runner        CmdRunner
 	pollInterval  time.Duration
 	unloadTimeout time.Duration
 }
 
-// NewManager creates a Manager for the given launchd label, plist path, and command runner.
+// NewManager creates a user-level LaunchAgent Manager.
 func NewManager(label, plistPath string, runner CmdRunner) *Manager {
 	if runner == nil {
 		runner = ExecRunner{}
@@ -57,6 +67,7 @@ func NewManager(label, plistPath string, runner CmdRunner) *Manager {
 	return &Manager{
 		label:         label,
 		plistPath:     plistPath,
+		mode:          ModeUser,
 		uid:           os.Getuid(),
 		runner:        runner,
 		pollInterval:  defaultPollInterval,
@@ -64,12 +75,46 @@ func NewManager(label, plistPath string, runner CmdRunner) *Manager {
 	}
 }
 
+// NewSystemManager creates a system-level LaunchDaemon Manager (/Library/LaunchDaemons).
+func NewSystemManager(label, plistPath string, runner CmdRunner) *Manager {
+	m := NewManager(label, plistPath, runner)
+	m.mode = ModeSystem
+	return m
+}
+
+// Mode returns the launchd domain mode (user or system).
+func (m *Manager) Mode() Mode {
+	if m.mode == "" {
+		return ModeUser
+	}
+	return m.mode
+}
+
 func (m *Manager) domainTarget() string {
+	if m.Mode() == ModeSystem {
+		return "system"
+	}
 	return fmt.Sprintf("gui/%d", m.uid)
 }
 
 func (m *Manager) serviceTarget() string {
+	if m.Mode() == ModeSystem {
+		return fmt.Sprintf("system/%s", m.label)
+	}
 	return fmt.Sprintf("gui/%d/%s", m.uid, m.label)
+}
+
+// DetectDualInstall reports whether both user LaunchAgent and system LaunchDaemon plists exist.
+func DetectDualInstall(userPlist, systemPlist string) bool {
+	return fileExists(userPlist) && fileExists(systemPlist)
+}
+
+func fileExists(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 // PlistExists reports whether the plist file exists on disk.
@@ -206,6 +251,7 @@ func (m *Manager) Disable(ctx context.Context) error {
 func (m *Manager) Status(ctx context.Context) (*StatusInfo, error) {
 	info := &StatusInfo{
 		Label:       m.label,
+		Mode:        m.Mode(),
 		PlistPath:   m.plistPath,
 		PlistExists: m.PlistExists(),
 	}

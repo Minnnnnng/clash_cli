@@ -16,6 +16,32 @@ import (
 
 const defaultWatchInterval = time.Second
 
+// FilterConnections returns connections matching optional network ("tcp"|"udp") and substring filter.
+func FilterConnections(conns []mihomo.Connection, network, filter string) []mihomo.Connection {
+	netFilter := strings.ToLower(strings.TrimSpace(network))
+	kw := strings.ToLower(strings.TrimSpace(filter))
+	if netFilter == "" && kw == "" {
+		return conns
+	}
+	out := make([]mihomo.Connection, 0, len(conns))
+	for _, c := range conns {
+		if netFilter != "" && netFilter != "all" && !strings.EqualFold(c.Metadata.Network, netFilter) {
+			continue
+		}
+		if kw != "" {
+			host := strings.ToLower(c.Metadata.Host)
+			ip := strings.ToLower(c.Metadata.DestinationIP)
+			rule := strings.ToLower(c.Rule + " " + c.RulePayload)
+			chain := strings.ToLower(strings.Join(c.Chains, " "))
+			if !strings.Contains(host, kw) && !strings.Contains(ip, kw) && !strings.Contains(rule, kw) && !strings.Contains(chain, kw) {
+				continue
+			}
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 // SortConnections returns a sorted copy of conns without mutating the caller's slice.
 // Supported sortBy values are "traffic" (upload+download descending, default),
 // "time" (oldest Start timestamp first), and "host" (destination host or IP ascending).

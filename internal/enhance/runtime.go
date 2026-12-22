@@ -82,6 +82,7 @@ func BuildRuntimeConfig(cfg *config.Config, prof *config.Profile, opts Options) 
 		if err != nil {
 			return nil, nil, fmt.Errorf("load global Merge.yaml: %w", err)
 		}
+		warnings = append(warnings, detectDNSOverrideWarnings("Merge.yaml", cfgMap, overlay)...)
 		cfgMap = ApplyMerge(cfgMap, overlay)
 	}
 
@@ -97,7 +98,22 @@ func BuildRuntimeConfig(cfg *config.Config, prof *config.Profile, opts Options) 
 		if err != nil {
 			return nil, nil, fmt.Errorf("load profile merge %s: %w", profMergePath, err)
 		}
+		warnings = append(warnings, detectDNSOverrideWarnings(filepath.Base(profMergePath), cfgMap, overlay)...)
 		cfgMap = ApplyMerge(cfgMap, overlay)
+	}
+
+	// Apply user-managed declarative rules patch last so `clashctl rule add` survives subscription updates.
+	managedRulesPath := filepath.Join(opts.ProfilesDir, "clashctl-rules.yaml")
+	if exists, err := regularFileExists(managedRulesPath); err != nil {
+		return nil, nil, fmt.Errorf("check managed rules patch %s: %w", managedRulesPath, err)
+	} else if exists {
+		patch, err := loadListPatch(managedRulesPath)
+		if err != nil {
+			return nil, nil, fmt.Errorf("load managed rules patch %s: %w", managedRulesPath, err)
+		}
+		if err := patch.Apply(cfgMap, "rules"); err != nil {
+			return nil, nil, fmt.Errorf("apply managed rules patch %s: %w", managedRulesPath, err)
+		}
 	}
 
 	forceControlPlane(cfgMap, cfg)
@@ -265,6 +281,28 @@ func loadListPatch(path string) (ListPatch, error) {
 		return ListPatch{}, err
 	}
 	return patch, nil
+}
+
+func detectDNSOverrideWarnings(source string, base, overlay map[string]any) []string {
+	baseDNS, baseOK := base["dns"].(map[string]any)
+	overlayDNS, overlayOK := overlay["dns"].(map[string]any)
+	if !baseOK || !overlayOK {
+		return nil
+	}
+	sensitiveKeys := []string{"nameserver", "nameserver-policy", "fake-ip-filter", "enhanced-mode"}
+	var overridden []string
+	for _, k := range sensitiveKeys {
+		if _, inBase := baseDNS[k]; !inBase {
+			continue
+		}
+		if _, inOverlay := overlayDNS[k]; inOverlay {
+			overridden = append(overridden, k)
+		}
+	}
+	if len(overridden) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("%s overrides profile dns fields (%s); verify field-level merge intent", source, strings.Join(overridden, ", "))}
 }
 
 func forceControlPlane(cfgMap map[string]any, cfg *config.Config) {

@@ -4,12 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"clashctl/internal/core"
 	"clashctl/internal/mihomo"
+	"clashctl/internal/sysproxy"
 	"clashctl/internal/ui"
 	"github.com/spf13/cobra"
 )
@@ -172,6 +174,10 @@ func newTestCmd(app *App) *cobra.Command {
 		top         int
 		concurrency int
 		timeout     time.Duration
+		filter      string
+		retry       int
+		selectBest  bool
+		maxRate     float64
 	)
 	cmd := &cobra.Command{
 		Use:   "test [group]",
@@ -180,6 +186,9 @@ func newTestCmd(app *App) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if concurrency < 1 {
 				concurrency = 1
+			}
+			if retry < 0 {
+				retry = 0
 			}
 			if timeout <= 0 {
 				timeout = time.Duration(app.Config.Test.TimeoutMs) * time.Millisecond
@@ -205,15 +214,27 @@ func newTestCmd(app *App) *cobra.Command {
 				return fmt.Errorf("no such group: %s", group)
 			}
 
-			if !app.JSON {
-				fmt.Fprintf(app.Out, "== %s: %d nodes (concurrency %d, timeout %s)\n", group, len(grp.All), concurrency, timeout)
-				fmt.Fprintf(app.Out, "%s\n", app.Style.Dim(fmt.Sprintf("%4s  %s  rate    delay", "ID", ui.PadWidth("node", 34))))
-			}
-
 			type testJob struct {
 				idx  int
 				name string
 			}
+			lowerFilter := strings.ToLower(strings.TrimSpace(filter))
+			targetJobs := make([]testJob, 0, len(grp.All))
+			for i, n := range grp.All {
+				if lowerFilter != "" && !strings.Contains(strings.ToLower(n), lowerFilter) {
+					continue
+				}
+				targetJobs = append(targetJobs, testJob{idx: i + 1, name: n})
+			}
+			if len(targetJobs) == 0 {
+				return fmt.Errorf("no nodes match filter %q in %s", filter, group)
+			}
+
+			if !app.JSON {
+				fmt.Fprintf(app.Out, "== %s: %d nodes (concurrency %d, timeout %s)\n", group, len(targetJobs), concurrency, timeout)
+				fmt.Fprintf(app.Out, "%s\n", app.Style.Dim(fmt.Sprintf("%4s  %s  rate    delay", "ID", ui.PadWidth("node", 34))))
+			}
+
 			type testResult struct {
 				idx       int
 				name      string
@@ -225,7 +246,7 @@ func newTestCmd(app *App) *cobra.Command {
 			}
 
 			jobs := make(chan testJob)
-			results := make(chan testResult, len(grp.All))
+			results := make(chan testResult, len(targetJobs))
 
 			var wg sync.WaitGroup
 			timeoutMs := int(timeout.Milliseconds())
@@ -238,9 +259,18 @@ func newTestCmd(app *App) *cobra.Command {
 							return
 						}
 						disp, rate := ui.SplitRate(job.name)
-						d, err := app.Client.Delay(cmd.Context(), job.name, testURL, timeoutMs)
-						if cmd.Context().Err() != nil {
-							return
+						var (
+							d   int
+							err error
+						)
+						for attempt := 0; attempt <= retry; attempt++ {
+							d, err = app.Client.Delay(cmd.Context(), job.name, testURL, timeoutMs)
+							if cmd.Context().Err() != nil {
+								return
+							}
+							if err == nil && d > 0 {
+								break
+							}
 						}
 						results <- testResult{
 							idx:       job.idx,
@@ -257,11 +287,11 @@ func newTestCmd(app *App) *cobra.Command {
 
 			go func() {
 				defer close(jobs)
-				for i, n := range grp.All {
+				for _, job := range targetJobs {
 					select {
 					case <-cmd.Context().Done():
 						return
-					case jobs <- testJob{idx: i + 1, name: n}:
+					case jobs <- job:
 					}
 				}
 			}()
@@ -304,6 +334,23 @@ func newTestCmd(app *App) *cobra.Command {
 					}
 					return passed[i].delay < passed[j].delay
 				})
+			}
+
+			var selectedNode string
+			if selectBest && len(passed) > 0 {
+				for _, cand := range passed {
+					if maxRate > 0 && parseRateValue(cand.rate) > maxRate {
+						continue
+					}
+					selectedNode = cand.name
+					break
+				}
+				if selectedNode == "" {
+					return fmt.Errorf("no passing node matches --max-rate %.2f", maxRate)
+				}
+				if err := app.Client.PutProxy(cmd.Context(), group, selectedNode); err != nil {
+					return fmt.Errorf("auto-select %s failed: %w", selectedNode, err)
+				}
 			}
 
 			if app.JSON {
@@ -350,13 +397,17 @@ func newTestCmd(app *App) *cobra.Command {
 				for _, r := range passed[:fastestCount] {
 					jsonFastest = append(jsonFastest, toNodeJSON(r))
 				}
-				return app.writeJSON(map[string]any{
+				payload := map[string]any{
 					"group":      group,
 					"test_url":   testURL,
 					"timeout_ms": timeoutMs,
 					"results":    jsonResults,
 					"fastest":    jsonFastest,
-				})
+				}
+				if selectedNode != "" {
+					payload["selected"] = selectedNode
+				}
+				return app.writeJSON(payload)
 			}
 
 			if len(passed) > 0 && top > 0 {
@@ -372,12 +423,19 @@ func newTestCmd(app *App) *cobra.Command {
 					fmt.Fprintf(app.Out, "%4d  %s %s %s\n", res.idx, nf, rc, dc)
 				}
 			}
+			if selectedNode != "" {
+				fmt.Fprintf(app.Out, "selected -> %s\n", app.Style.Green(selectedNode))
+			}
 			return nil
 		},
 	}
 	cmd.Flags().IntVar(&top, "top", 5, "number of fastest nodes to display in summary")
 	cmd.Flags().IntVar(&concurrency, "concurrency", 0, "number of concurrent latency checks")
 	cmd.Flags().DurationVar(&timeout, "timeout", 0, "per-node test timeout (e.g. 5s)")
+	cmd.Flags().StringVar(&filter, "filter", "", "only test nodes matching substring (case-insensitive)")
+	cmd.Flags().IntVar(&retry, "retry", 0, "number of retries for failed/timed-out nodes")
+	cmd.Flags().BoolVar(&selectBest, "select", false, "automatically switch group to fastest passing node")
+	cmd.Flags().Float64Var(&maxRate, "max-rate", 0, "maximum node multiplier allowed for --select (0 = unlimited)")
 	cmd.PreRun = func(cmd *cobra.Command, args []string) {
 		if concurrency <= 0 {
 			concurrency = app.Config.Test.Concurrency
@@ -387,6 +445,18 @@ func newTestCmd(app *App) *cobra.Command {
 		}
 	}
 	return cmd
+}
+
+func parseRateValue(rate string) float64 {
+	s := strings.TrimSpace(strings.TrimSuffix(strings.ToLower(rate), "x"))
+	if s == "" {
+		return 1.0
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 1.0
+	}
+	return v
 }
 
 func newModeCmd(app *App) *cobra.Command {
@@ -461,7 +531,13 @@ func newTunCmd(app *App) *cobra.Command {
 			if target && !allowNonRoot {
 				_, user, err := core.FindProcessOwner(cmd.Context(), "mihomo")
 				if err == nil && user != "root" {
-					return fmt.Errorf("tun requires a root core (mihomo runs as %q; macOS refuses utun without root). Fix: start core with sudo or a root helper", user)
+					return fmt.Errorf("tun requires a root core (mihomo runs as %q; macOS refuses utun without root). Fix: sudo clashctl service enable --system", user)
+				}
+			}
+
+			if target && app.Paths.DNSBackupFile != "" {
+				if _, err := sysproxy.CaptureDNS(cmd.Context(), nil, app.Config.Proxy.Services, app.Paths.DNSBackupFile); err != nil && !app.JSON {
+					fmt.Fprintf(app.ErrOut, "%s DNS backup skipped: %v\n", app.Style.Yellow("WARN:"), err)
 				}
 			}
 
@@ -478,8 +554,30 @@ func newTunCmd(app *App) *cobra.Command {
 				return fmt.Errorf("mihomo rejected tun %s (check %s)", args[0], app.Paths.CoreLog)
 			}
 
+			var dnsRestored []string
+			if !target && app.Paths.DNSBackupFile != "" {
+				restored, err := sysproxy.RestoreDNS(cmd.Context(), nil, app.Paths.DNSBackupFile)
+				if err != nil && !app.JSON {
+					fmt.Fprintf(app.ErrOut, "%s DNS restore failed: %v (run: clashctl dns restore)\n", app.Style.Yellow("WARN:"), err)
+				} else {
+					dnsRestored = restored
+				}
+			}
+
+			if app.Config.Proxy.AutoOffOnTun && app.SysProxy != nil {
+				if target {
+					_, _ = app.SysProxy.Off(cmd.Context())
+				} else if app.Config.Proxy.Enabled {
+					_, _ = app.SysProxy.On(cmd.Context())
+				}
+			}
+
 			if app.JSON {
-				return app.writeJSON(map[string]bool{"tun": cfg.Tun.Enable})
+				payload := map[string]any{"tun": cfg.Tun.Enable}
+				if len(dnsRestored) > 0 {
+					payload["dns_restored"] = dnsRestored
+				}
+				return app.writeJSON(payload)
 			}
 			if target {
 				fmt.Fprintf(app.Out, "tun -> %s (auto-route active; system proxy can be disabled via: clashctl off)\n", app.Style.Green("on"))

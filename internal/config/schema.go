@@ -154,6 +154,19 @@ var fieldRegistry = []FieldSpec{
 		},
 	},
 	{
+		Key:     "proxy.auto_off_on_tun",
+		Section: "proxy",
+		Get:     func(c *Config) any { return c.Proxy.AutoOffOnTun },
+		set: func(c *Config, v string) error {
+			b, err := parseBool(v, "proxy.auto_off_on_tun")
+			if err != nil {
+				return err
+			}
+			c.Proxy.AutoOffOnTun = b
+			return nil
+		},
+	},
+	{
 		Key:     "subscription.user_agent",
 		Section: "subscription",
 		Get:     func(c *Config) any { return c.Subscription.UserAgent },

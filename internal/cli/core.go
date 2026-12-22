@@ -77,52 +77,98 @@ func newServiceCmd(app *App) *cobra.Command {
 		Short: "Manage launchd background service (local.clashctl)",
 	}
 
-	cmd.AddCommand(
-		&cobra.Command{
-			Use:   "enable",
-			Short: "Install and bootstrap the launchd agent",
-			Args:  cobra.NoArgs,
-			RunE: func(cmd *cobra.Command, args []string) error {
-				binPath, err := resolveSelfBinary()
-				if err != nil {
-					return err
+	var enableSystem bool
+	enableCmd := &cobra.Command{
+		Use:   "enable",
+		Short: "Install and bootstrap the launchd agent (or system LaunchDaemon with --system)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			binPath, err := resolveSelfBinary()
+			if err != nil {
+				return err
+			}
+			label := app.Config.Service.Label
+			if enableSystem {
+				if os.Geteuid() != 0 {
+					return fmt.Errorf("system LaunchDaemon requires root privileges; run: sudo clashctl service enable --system")
 				}
-				if !app.Service.IsLoaded(cmd.Context()) {
-					if err := app.Core.StopDirect(cmd.Context()); err != nil {
-						return fmt.Errorf("stop existing core before enabling service: %w", err)
-					}
+				// Ensure user LaunchAgent does not conflict with system LaunchDaemon.
+				if app.Service.IsLoaded(cmd.Context()) || app.Service.PlistExists() {
+					_ = app.Service.Disable(cmd.Context())
 				}
+				sysMgr := service.NewSystemManager(label, app.Paths.SystemPlistPathForLabel(label), nil)
 				runAtLoad := app.Config.Service.AutoStart
 				pc := service.PlistConfig{
-					Label:      app.Config.Service.Label,
+					Label:      label,
 					BinaryPath: binPath,
 					LogPath:    filepath.Join(app.Paths.LogsDir, "launchd.log"),
 					RunAtLoad:  &runAtLoad,
 				}
-				if err := app.Service.Enable(cmd.Context(), pc); err != nil {
+				if err := sysMgr.Enable(cmd.Context(), pc); err != nil {
 					return err
 				}
-				if runAtLoad {
-					if err := app.Core.WaitReady(cmd.Context()); err != nil {
-						return fmt.Errorf("service enabled but core not ready: %w", err)
-					}
-				}
-				fmt.Fprintf(app.Out, "launchd service enabled (%s)\n", app.Config.Service.Label)
+				fmt.Fprintf(app.Out, "system launchd daemon enabled (%s)\n", label)
 				return nil
-			},
+			}
+			if service.DetectDualInstall(app.Paths.PlistPathForLabel(label), app.Paths.SystemPlistPathForLabel(label)) {
+				return fmt.Errorf("system LaunchDaemon exists at %s; disable it first with: sudo clashctl service disable --system", app.Paths.SystemPlistPathForLabel(label))
+			}
+			if !app.Service.IsLoaded(cmd.Context()) {
+				if err := app.Core.StopDirect(cmd.Context()); err != nil {
+					return fmt.Errorf("stop existing core before enabling service: %w", err)
+				}
+			}
+			runAtLoad := app.Config.Service.AutoStart
+			pc := service.PlistConfig{
+				Label:      label,
+				BinaryPath: binPath,
+				LogPath:    filepath.Join(app.Paths.LogsDir, "launchd.log"),
+				RunAtLoad:  &runAtLoad,
+			}
+			if err := app.Service.Enable(cmd.Context(), pc); err != nil {
+				return err
+			}
+			if runAtLoad {
+				if err := app.Core.WaitReady(cmd.Context()); err != nil {
+					return fmt.Errorf("service enabled but core not ready: %w", err)
+				}
+			}
+			fmt.Fprintf(app.Out, "launchd service enabled (%s)\n", label)
+			return nil
 		},
-		&cobra.Command{
-			Use:   "disable",
-			Short: "Bootout and remove the launchd agent plist",
-			Args:  cobra.NoArgs,
-			RunE: func(cmd *cobra.Command, args []string) error {
-				if err := app.Service.Disable(cmd.Context()); err != nil {
+	}
+	enableCmd.Flags().BoolVar(&enableSystem, "system", false, "install system-level LaunchDaemon in /Library/LaunchDaemons (requires sudo)")
+
+	var disableSystem bool
+	disableCmd := &cobra.Command{
+		Use:   "disable",
+		Short: "Bootout and remove the launchd agent plist (or system LaunchDaemon with --system)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			label := app.Config.Service.Label
+			if disableSystem {
+				if os.Geteuid() != 0 {
+					return fmt.Errorf("removing system LaunchDaemon requires root privileges; run: sudo clashctl service disable --system")
+				}
+				sysMgr := service.NewSystemManager(label, app.Paths.SystemPlistPathForLabel(label), nil)
+				if err := sysMgr.Disable(cmd.Context()); err != nil {
 					return err
 				}
-				fmt.Fprintf(app.Out, "launchd service disabled (%s)\n", app.Config.Service.Label)
+				fmt.Fprintf(app.Out, "system launchd daemon disabled (%s)\n", label)
 				return nil
-			},
+			}
+			if err := app.Service.Disable(cmd.Context()); err != nil {
+				return err
+			}
+			fmt.Fprintf(app.Out, "launchd service disabled (%s)\n", label)
+			return nil
 		},
+	}
+	disableCmd.Flags().BoolVar(&disableSystem, "system", false, "remove system-level LaunchDaemon from /Library/LaunchDaemons (requires sudo)")
+
+	cmd.AddCommand(
+		enableCmd,
+		disableCmd,
 		&cobra.Command{
 			Use:   "restart",
 			Short: "Restart the launchd-managed core service",
@@ -140,15 +186,21 @@ func newServiceCmd(app *App) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				dual := service.DetectDualInstall(
+					app.Paths.PlistPathForLabel(app.Config.Service.Label),
+					app.Paths.SystemPlistPathForLabel(app.Config.Service.Label),
+				)
 				coreSt, _ := app.Core.Status(cmd.Context())
 
 				if app.JSON {
 					type serviceJSON struct {
 						Label       string `json:"label"`
+						Mode        string `json:"mode,omitempty"`
 						PlistPath   string `json:"plist_path"`
 						PlistExists bool   `json:"plist_exists"`
 						Loaded      bool   `json:"loaded"`
 						PID         int    `json:"pid"`
+						DualInstall bool   `json:"dual_install,omitempty"`
 					}
 					type coreJSON struct {
 						Running    bool   `json:"running"`
@@ -159,16 +211,22 @@ func newServiceCmd(app *App) *cobra.Command {
 						SocketUp   bool   `json:"socket_up"`
 						ViaLaunchd bool   `json:"via_launchd"`
 					}
+					mode := string(svcInfo.Mode)
+					if mode == "" {
+						mode = string(service.ModeUser)
+					}
 					out := struct {
 						Service serviceJSON `json:"service"`
 						Core    *coreJSON   `json:"core,omitempty"`
 					}{
 						Service: serviceJSON{
 							Label:       svcInfo.Label,
+							Mode:        mode,
 							PlistPath:   svcInfo.PlistPath,
 							PlistExists: svcInfo.PlistExists,
 							Loaded:      svcInfo.Loaded,
 							PID:         svcInfo.PID,
+							DualInstall: dual,
 						},
 					}
 					if coreSt != nil {
@@ -186,8 +244,14 @@ func newServiceCmd(app *App) *cobra.Command {
 				}
 
 				fmt.Fprintf(app.Out, "label:   %s\n", svcInfo.Label)
+				if svcInfo.Mode != "" {
+					fmt.Fprintf(app.Out, "mode:    %s\n", svcInfo.Mode)
+				}
 				fmt.Fprintf(app.Out, "plist:   %s (%v)\n", svcInfo.PlistPath, svcInfo.PlistExists)
 				fmt.Fprintf(app.Out, "loaded:  %v\n", svcInfo.Loaded)
+				if dual {
+					fmt.Fprintf(app.Out, "warning: both LaunchAgent and LaunchDaemon plists exist\n")
+				}
 				if svcInfo.PID > 0 {
 					fmt.Fprintf(app.Out, "svc pid: %d\n", svcInfo.PID)
 				}
