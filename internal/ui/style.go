@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/charmbracelet/x/term"
 	"github.com/mattn/go-runewidth"
 )
 
@@ -58,8 +59,13 @@ func isTTY(w io.Writer) bool {
 	return info.Mode()&os.ModeCharDevice != 0
 }
 
-// NodeNameWidth computes a responsive node name column width for CLI tables.
-// Non-TTY outputs keep a fixed default width of 34 for script stability.
+// NodeNameWidth computes a responsive node name column width for CLI tables based on
+// the terminal width, ensuring a full table row never wraps. Non-TTY outputs keep a
+// fixed default width of 34 for script stability.
+//
+// The widest row is the nodes-list layout: 4 (ID) + 1 (space) + 1 (mark) + 2 (gap)
+// + name + 1 + 5 (rate) + 1 + 7 (delay) = 22 + name, so the name column gets
+// termWidth - 21, leaving one column of slack.
 func NodeNameWidth(w io.Writer) int {
 	const defaultWidth = 34
 	if !isTTY(w) {
@@ -67,17 +73,35 @@ func NodeNameWidth(w io.Writer) int {
 	}
 	if raw := strings.TrimSpace(os.Getenv("COLUMNS")); raw != "" {
 		if cols, err := strconv.Atoi(raw); err == nil && cols > 0 {
-			nw := cols - 24
-			if nw < 24 {
-				return 24
-			}
-			if nw > 64 {
-				return 64
-			}
-			return nw
+			return clampNameWidth(cols)
 		}
 	}
-	return 44
+	return clampNameWidth(termWidth(w))
+}
+
+func clampNameWidth(cols int) int {
+	nw := cols - 22
+	if nw < 12 {
+		return 12
+	}
+	if nw > 64 {
+		return 64
+	}
+	return nw
+}
+
+// termWidth returns the number of columns of the terminal behind w, or 0 when
+// undeterminable.
+func termWidth(w io.Writer) int {
+	f, ok := w.(*os.File)
+	if !ok || f == nil {
+		return 0
+	}
+	width, _, err := term.GetSize(f.Fd())
+	if err != nil || width <= 0 {
+		return 0
+	}
+	return width
 }
 
 func (s *Style) wrap(code, text string) string {
@@ -117,12 +141,13 @@ func SplitRate(name string) (disp, rate string) {
 	return disp, rate
 }
 
-// PadWidth pads s with trailing spaces to reach cols display columns using go-runewidth,
-// always appending at least one trailing space when s meets or exceeds cols.
+// PadWidth pads s with trailing spaces to reach cols display columns using go-runewidth.
+// When s already fills or exceeds cols it is returned unchanged; column separators are
+// provided by the caller's format string.
 func PadWidth(s string, cols int) string {
 	pad := cols - runewidth.StringWidth(s)
 	if pad < 1 {
-		pad = 1
+		return s
 	}
 	return s + strings.Repeat(" ", pad)
 }
@@ -155,6 +180,9 @@ func (s *Style) NameField(disp string, isCurrent bool, cols int) string {
 	}
 	disp = Truncate(disp, fit)
 	pad := cols - runewidth.StringWidth(disp+arrowGap+arrow)
+	if pad < 1 {
+		pad = 1
+	}
 	return s.Red(disp) + arrowGap + s.Red(arrow) + strings.Repeat(" ", pad)
 }
 

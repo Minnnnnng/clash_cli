@@ -2,8 +2,10 @@ package ui
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -111,8 +113,8 @@ func TestPadWidthAndNameField(t *testing.T) {
 	// Overflowing names are truncated to fit, with an ellipsis appended.
 	longName := strings.Repeat("中", 20) // width 40 > 34
 	wantTrunc := runewidth.Truncate(longName, 34, "…")
-	if got := PadWidth(Truncate(longName, 34), 34); runewidth.StringWidth(got) != 34 {
-		t.Fatalf("PadWidth(Truncate overflow, 34) width = %d, want 34", runewidth.StringWidth(got))
+	if got := PadWidth(Truncate(longName, 34), 34); runewidth.StringWidth(got) != 34 || !strings.Contains(got, "…") {
+		t.Fatalf("PadWidth(Truncate overflow, 34) = %q (width %d), want width 34 containing ellipsis", got, runewidth.StringWidth(got))
 	}
 	if got := plain.NameField(longName, false, 34); runewidth.StringWidth(got) != 34 || !strings.Contains(got, "…") {
 		t.Fatalf("NameField overflow = %q, want width 34 containing ellipsis", stripANSI(got))
@@ -136,6 +138,47 @@ func TestPadWidthAndNameField(t *testing.T) {
 	arrowLong := strings.Repeat("a", 50)
 	if got := stripANSI(colored.NameField(arrowLong, true, 34)); runewidth.StringWidth(got) != 34 {
 		t.Fatalf("NameField arrow overflow width = %d, want 34", runewidth.StringWidth(got))
+	}
+}
+
+func TestNodeNameWidth(t *testing.T) {
+	var buf bytes.Buffer
+	if got := NodeNameWidth(&buf); got != 34 {
+		t.Fatalf("NodeNameWidth(non-tty) = %d, want fixed 34", got)
+	}
+
+	cases := []struct {
+		cols int
+		want int
+	}{
+		{80, 58},  // 80-22
+		{100, 64}, // clamped max 64
+		{40, 18},  // 40-22
+		{32, 12},  // clamped min 12
+		{20, 12},  // below floor
+	}
+	for _, tc := range cases {
+		t.Setenv("COLUMNS", strconv.Itoa(tc.cols))
+		if got := clampNameWidth(tc.cols); got != tc.want {
+			t.Fatalf("clampNameWidth(%d) = %d, want %d", tc.cols, got, tc.want)
+		}
+	}
+	t.Setenv("COLUMNS", "")
+
+	// A full nodes-list row built from the name width fits its assumed terminal width:
+	// 4 (ID) + 1 (space) + 1 (mark) + 2 (gap) + name + 1 + 5 (rate) + 1 + 7 (delay) = 22 + name.
+	// Only terminals at least 22 + floor (12) = 34 columns wide can hold a no-wrap row.
+	for _, tc := range cases {
+		nameW := clampNameWidth(tc.cols)
+		if tc.cols < 22+12 {
+			continue
+		}
+		row := PadWidth(Truncate(strings.Repeat("中", 40), nameW), nameW)
+		plain := NewStyle(&buf, true)
+		line := fmt.Sprintf("%4d %s  %s %s %s", 1, " ", row, plain.ColorRate("1"), plain.ColorDelay("123ms"))
+		if w := runewidth.StringWidth(line); w > tc.cols {
+			t.Fatalf("row width %d exceeds terminal %d: %q", w, tc.cols, line)
+		}
 	}
 }
 
