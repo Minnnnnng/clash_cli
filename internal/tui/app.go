@@ -338,6 +338,10 @@ func NewApp(ctx context.Context, opts Options, deps Deps) Model {
 	return m
 }
 
+func (m Model) isLoadingToast() bool {
+	return m.toast.kind == toastInfo && strings.HasSuffix(m.toast.text, "...")
+}
+
 func (m Model) needsSpinner() bool {
 	return m.overview.doctorLoading ||
 		m.snap.Probing ||
@@ -347,7 +351,8 @@ func (m Model) needsSpinner() bool {
 		m.settings.updatingGeo ||
 		m.settings.upgradingMihomo ||
 		m.settings.updatingProviders ||
-		m.settings.updatingSubs
+		m.settings.updatingSubs ||
+		m.isLoadingToast()
 }
 
 func (m *Model) syncSpinner() tea.Cmd {
@@ -439,6 +444,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case toastExpireMsg:
 		if msg.seq == m.toast.seq && m.toast.kind != toastErr {
 			m.toast.text = ""
+			m.syncSpinner()
 		}
 		return m, nil
 
@@ -452,7 +458,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.snap.LastProbeAt = msg.at
 		m.snap.Probing = false
 		m.overview.probeManual = false
-		m.syncSpinner()
 		if wasManual {
 			okCount := 0
 			for _, p := range msg.results {
@@ -464,8 +469,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if len(msg.results) > 0 && okCount == len(msg.results) {
 				kind = toastSuccess
 			}
-			return m, m.setToastCmd(fmt.Sprintf("Probes done: %d/%d reachable", okCount, len(msg.results)), kind)
+			cmd := m.setToastCmd(fmt.Sprintf("Probes done: %d/%d reachable", okCount, len(msg.results)), kind)
+			m.syncSpinner()
+			return m, cmd
 		}
+		m.syncSpinner()
 		return m, nil
 
 	case doctorResultsMsg:
@@ -488,21 +496,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.overview.doctorCursor = 0
 		}
 		m.snap.Doctor = dashboard.SummarizeDoctor(msg.results)
-		m.syncSpinner()
 		if msg.fixSummary != "" {
-			return m, m.setToastCmd(msg.fixSummary, msg.fixKind)
+			cmd := m.setToastCmd(msg.fixSummary, msg.fixKind)
+			m.syncSpinner()
+			return m, cmd
 		}
 		if wasManual {
 			if len(msg.results) == 0 {
-				return m, m.setToastCmd("Doctor returned no results (not configured)", toastWarn)
+				cmd := m.setToastCmd("Doctor returned no results (not configured)", toastWarn)
+				m.syncSpinner()
+				return m, cmd
 			}
 			sum := m.snap.Doctor
 			kind := toastSuccess
 			if sum.Fail > 0 || sum.Warn > 0 {
 				kind = toastWarn
 			}
-			return m, m.setToastCmd(fmt.Sprintf("Doctor done: %d OK, %d Warn, %d Fail", sum.OK, sum.Warn, sum.Fail), kind)
+			cmd := m.setToastCmd(fmt.Sprintf("Doctor done: %d OK, %d Warn, %d Fail", sum.OK, sum.Warn, sum.Fail), kind)
+			m.syncSpinner()
+			return m, cmd
 		}
+		m.syncSpinner()
 		return m, nil
 
 	case proxiesLoadedMsg:
@@ -573,10 +587,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.clearProfileUpdating {
 			m.profiles.updating = false
-			m.syncSpinner()
 		}
 		if msg.toast != "" {
 			cmds = append(cmds, m.setToastCmd(msg.toast, msg.kind))
+		}
+		if spinCmd := m.syncSpinner(); spinCmd != nil {
+			cmds = append(cmds, spinCmd)
 		}
 		if msg.refreshFast {
 			cmds = append(cmds, m.collectFastCmd())
@@ -644,7 +660,13 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 
 	// Priority 1: Active modal.
 	if m.modal.kind != modalNone {
-		return m.handleModalKey(msg)
+		next, cmd := m.handleModalKey(msg)
+		if next.isLoadingToast() {
+			if spinCmd := next.syncSpinner(); spinCmd != nil {
+				cmd = tea.Batch(cmd, spinCmd)
+			}
+		}
+		return next, cmd
 	}
 
 	// Priority 2: Inline search/filter input.
@@ -716,6 +738,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	}
 	if cmd == nil && msg.Type == tea.KeyEsc && !prevInSub && next.toast.kind == toastErr && next.toast.text != "" {
 		next.toast.text = ""
+	}
+	if next.isLoadingToast() {
+		if spinCmd := next.syncSpinner(); spinCmd != nil {
+			cmd = tea.Batch(cmd, spinCmd)
+		}
 	}
 	return next, cmd
 }
@@ -789,6 +816,9 @@ func (m *Model) setToast(text string, kind toastKind) {
 	m.toast.seq++
 	m.toast.text = text
 	m.toast.kind = kind
+	if m.isLoadingToast() {
+		m.spinner.Activate()
+	}
 }
 
 func (m *Model) setToastCmd(text string, kind toastKind) tea.Cmd {

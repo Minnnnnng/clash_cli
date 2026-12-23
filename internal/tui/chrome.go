@@ -276,11 +276,11 @@ func (m Model) renderFooter(width int) string {
 		case toastWarn:
 			toastLine = " " + m.theme.Yellow.Render("! "+truncateVisual(m.toast.text, maxToast))
 		default:
-			prefix := "⟳ "
-			if m.spinner.Active() {
-				prefix = m.spinner.Frame() + " "
+			if m.isLoadingToast() || m.spinner.Active() {
+				toastLine = " " + m.theme.Cyan.Render(m.spinner.Frame()+" "+truncateVisual(m.toast.text, maxToast))
+			} else {
+				toastLine = " " + m.theme.Cyan.Render("· "+truncateVisual(m.toast.text, maxToast))
 			}
-			toastLine = " " + m.theme.Cyan.Render(prefix+truncateVisual(m.toast.text, maxToast))
 		}
 	}
 

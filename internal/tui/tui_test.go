@@ -2136,3 +2136,26 @@ func TestDeModalizedInlineConfirmTextEditActionDrawerAndLivePreview(t *testing.T
 		t.Fatalf("expected live full Chain in Connections preview pane, got:\n%s", view)
 	}
 }
+
+func TestAllLoadingToastsActivateSpinner(t *testing.T) {
+	m, _, _, _, _, _ := newTestModel(t)
+	m.overview.doctorLoading = false
+	m.snap.Probing = false
+	m.spinner.Stop()
+
+	// Non-loading info toast must NOT spin.
+	m.setToast("Sort: delay asc", toastInfo)
+	if m.needsSpinner() {
+		t.Fatalf("did not expect non-loading info toast to activate spinner")
+	}
+
+	// Any loading toast ending with "..." MUST activate the braille spinner immediately.
+	m.setToast("Flushing FakeIP & DNS cache...", toastInfo)
+	if !m.needsSpinner() || !m.spinner.Active() {
+		t.Fatalf("expected loading toast to activate spinner")
+	}
+	footer := m.renderFooter(100)
+	if strings.Contains(footer, "⟳") {
+		t.Fatalf("expected braille spinner frame instead of static ⟳, got %q", footer)
+	}
+}
