@@ -108,13 +108,34 @@ func TestPadWidthAndNameField(t *testing.T) {
 		}
 	}
 
-	// Overflowing string still gets at least 1 trailing space.
+	// Overflowing names are truncated to fit, with an ellipsis appended.
 	longName := strings.Repeat("中", 20) // width 40 > 34
-	if got := PadWidth(longName, 34); got != longName+" " {
-		t.Fatalf("PadWidth overflow = %q, want 1 trailing space", got)
+	wantTrunc := runewidth.Truncate(longName, 34, "…")
+	if got := PadWidth(Truncate(longName, 34), 34); runewidth.StringWidth(got) != 34 {
+		t.Fatalf("PadWidth(Truncate overflow, 34) width = %d, want 34", runewidth.StringWidth(got))
 	}
-	if got := stripANSI(colored.NameField(longName, true, 34)); got != longName+"    ← " {
-		t.Fatalf("NameField overflow = %q, want %q", got, longName+"    ← ")
+	if got := plain.NameField(longName, false, 34); runewidth.StringWidth(got) != 34 || !strings.Contains(got, "…") {
+		t.Fatalf("NameField overflow = %q, want width 34 containing ellipsis", stripANSI(got))
+	}
+	if got := stripANSI(colored.NameField(longName, true, 34)); runewidth.StringWidth(got) != 34 || !strings.Contains(got, "←") {
+		t.Fatalf("NameField overflow current = %q, want width 34 with arrow", got)
+	}
+	if got := Truncate(longName, 34); got != wantTrunc {
+		t.Fatalf("Truncate(longName, 34) = %q, want %q", got, wantTrunc)
+	}
+	// Short strings are returned unchanged.
+	if got := Truncate("HK-01", 34); got != "HK-01" {
+		t.Fatalf("Truncate short = %q, want unchanged", got)
+	}
+	// CJK ellipsis: 16 CJK chars = width 32, +1 ellipsis = 33 <= 34.
+	cjk := strings.Repeat("中", 16)
+	if got := Truncate(cjk, 34); got != cjk {
+		t.Fatalf("Truncate exact-width CJK = %q, want unchanged", got)
+	}
+	// A name needing truncation to fit cols-5 (arrow field) still yields a full-width row.
+	arrowLong := strings.Repeat("a", 50)
+	if got := stripANSI(colored.NameField(arrowLong, true, 34)); runewidth.StringWidth(got) != 34 {
+		t.Fatalf("NameField arrow overflow width = %d, want 34", runewidth.StringWidth(got))
 	}
 }
 

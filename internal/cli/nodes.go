@@ -94,7 +94,7 @@ func newNodesCmd(app *App) *cobra.Command {
 				fmt.Fprintf(app.Out, "%4d %s  %s %s %s\n",
 					idx+1,
 					mark,
-					ui.PadWidth(disp, nameW),
+					ui.PadWidth(ui.Truncate(disp, nameW), nameW),
 					app.Style.ColorRate(rate),
 					app.Style.ColorDelay(delayStr),
 				)

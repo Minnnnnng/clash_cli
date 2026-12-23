@@ -127,18 +127,34 @@ func PadWidth(s string, cols int) string {
 	return s + strings.Repeat(" ", pad)
 }
 
-// NameField formats a node display name padded to cols columns, highlighting active nodes
-// with red text and a trailing red arrow separated by four spaces.
+// Truncate cuts s to at most cols display columns using go-runewidth, appending an
+// ellipsis when truncation occurs.
+func Truncate(s string, cols int) string {
+	if cols < 1 {
+		cols = 1
+	}
+	if runewidth.StringWidth(s) <= cols {
+		return s
+	}
+	return runewidth.Truncate(s, cols, "…")
+}
+
+// NameField formats a node display name padded to cols columns, truncating names that
+// exceed the field with an ellipsis, highlighting active nodes with red text and a
+// trailing red arrow separated by four spaces.
 func (s *Style) NameField(disp string, isCurrent bool, cols int) string {
 	if !isCurrent {
-		return PadWidth(disp, cols)
+		return PadWidth(Truncate(disp, cols), cols)
 	}
 	const arrowGap = "    "
 	const arrow = "←"
-	pad := cols - runewidth.StringWidth(disp+arrowGap+arrow)
-	if pad < 1 {
-		pad = 1
+	// Reserve the arrow gap, the arrow and one trailing separator space.
+	fit := cols - len(arrowGap) - runewidth.StringWidth(arrow) - 1
+	if fit < 1 {
+		fit = 1
 	}
+	disp = Truncate(disp, fit)
+	pad := cols - runewidth.StringWidth(disp+arrowGap+arrow)
 	return s.Red(disp) + arrowGap + s.Red(arrow) + strings.Repeat(" ", pad)
 }
 

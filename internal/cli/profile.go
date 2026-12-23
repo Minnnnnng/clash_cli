@@ -118,7 +118,7 @@ func newProfileCmd(app *App) *cobra.Command {
 			fmt.Fprintf(app.Out, "  %-16s %-8s %-19s %6s  %s\n", "NAME", "TYPE", "UPDATED", "NODES", "SOURCE")
 			for _, it := range items {
 				mark := " "
-				nameDisp := ui.PadWidth(it.Name, 16)
+				nameDisp := ui.PadWidth(ui.Truncate(it.Name, 16), 16)
 				if it.IsCurrent {
 					mark = app.Style.Green("*")
 					nameDisp = app.Style.Green(nameDisp)
