@@ -610,22 +610,12 @@ func (m Model) View() string {
 		h = 30
 	}
 
-	// Confirm stays anchored inline in the footer (2 lines, zero screen wipe).
-	// TextEdit, ActionMenu, Help, AddProfile, ListEditor, and ConnDetail render centered
-	// so focus never jumps away from the center after closing an action menu.
-	if m.modal.kind != modalNone &&
-		m.modal.kind != modalConfirm {
+	if m.modal.kind != modalNone {
 		return m.renderModal(w, h)
 	}
 
 	header := m.renderHeader(w)
-	var footer string
-	switch m.modal.kind {
-	case modalConfirm:
-		footer = m.renderInlineConfirmFooter(w)
-	default:
-		footer = m.renderFooter(w)
-	}
+	footer := m.renderFooter(w)
 	headerH := lipgloss.Height(header)
 	footerH := lipgloss.Height(footer)
 	bodyH := max(h-headerH-footerH, 6)

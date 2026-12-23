@@ -10,33 +10,6 @@ import (
 	"clashctl/internal/obs"
 )
 
-func (m Model) renderInlineConfirmFooter(width int) string {
-	detail := ""
-	if len(m.modal.lines) > 0 {
-		detail = " — " + m.modal.lines[0]
-	}
-	prompt := m.theme.Yellow.Render("! ") + m.theme.Bold.Render(m.modal.title) + m.theme.Dim.Render(detail)
-	line1 := " " + truncateVisual(prompt, max(width-2, 12))
-
-	confirmLbl := "[y]" + "Confirm"
-	cancelLbl := "[n/Esc]" + "Cancel"
-	var btns string
-	if m.modal.confirmFocus == 0 {
-		btns = m.theme.Red.Bold(true).Render("▸ "+confirmLbl) + "   " + m.theme.Dim.Render("  "+cancelLbl)
-	} else {
-		btns = m.theme.Dim.Render("  "+confirmLbl) + "   " + m.theme.Title.Render("▸ "+cancelLbl)
-	}
-	navHint := m.theme.Dim.Render("[←/→]Select  [Enter]Apply  [y/n]")
-	gap := width - lipgloss.Width(" "+btns) - lipgloss.Width(navHint) - 1
-	var line2 string
-	if gap >= 2 {
-		line2 = " " + btns + strings.Repeat(" ", gap) + navHint
-	} else {
-		line2 = " " + btns
-	}
-	return line1 + "\n" + line2
-}
-
 func (m Model) renderModal(maxW, maxH int) string {
 	boxW := min(max(maxW-8, 46), 66)
 	innerW := boxW - 6

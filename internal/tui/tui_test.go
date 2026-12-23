@@ -2083,14 +2083,14 @@ func TestDeModalizedInlineConfirmTextEditActionDrawerAndLivePreview(t *testing.T
 	m.width = 100
 	m.height = 28
 
-	// 1. Confirm renders inline in the footer — Overview header & body remain visible.
-	m.openConfirmModal("Rebuild & Restart Core", []string{"Safely restart mihomo core."}, confirmRestartCore, "")
+	// 1. Confirm renders as a centered modal preserving full multi-line warning details.
+	m.openConfirmModal("Rebuild & Restart Core", []string{"Safely restart mihomo core.", "Active connections may reconnect."}, confirmRestartCore, "")
 	view := m.View()
-	if !strings.Contains(view, "Health:") || !strings.Contains(view, "Totals") {
-		t.Fatalf("expected inline confirm to preserve Overview context, got:\n%s", view)
+	if !strings.Contains(view, "Rebuild & Restart Core") || !strings.Contains(view, "Active connections may reconnect.") {
+		t.Fatalf("expected centered confirm modal to display all warning lines, got:\n%s", view)
 	}
-	if !strings.Contains(view, "[y]Confirm") || !strings.Contains(view, "[n/Esc]Cancel") {
-		t.Fatalf("expected inline confirm controls in footer, got:\n%s", view)
+	if !strings.Contains(view, "Confirm (y)") || !strings.Contains(view, "Cancel (n)") {
+		t.Fatalf("expected confirm/cancel buttons in modal, got:\n%s", view)
 	}
 	m.closeModal()
 
