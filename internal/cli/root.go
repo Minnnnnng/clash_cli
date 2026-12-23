@@ -58,8 +58,14 @@ func NewRootCmd(out, errOut io.Writer, customApp *App) *cobra.Command {
 	}
 
 	root := &cobra.Command{
-		Use:           "clashctl",
-		Short:         "Standalone macOS CLI controller for mihomo (Clash Verge independent)",
+		Use:   "clashctl",
+		Short: "Standalone macOS CLI controller for mihomo (Clash Verge independent)",
+		Long: `Standalone macOS CLI controller for mihomo (Clash Verge independent).
+
+Quick start:
+  clashctl dashboard   Launch the interactive 5-tab TUI control center
+  clashctl status      Show system proxy, core mode/TUN, and active nodes
+  clashctl doctor      Run 12-point health diagnostics (--fix for safe heals)`,
 		Version:       version.Current().Short(),
 		SilenceUsage:  true,
 		SilenceErrors: true,

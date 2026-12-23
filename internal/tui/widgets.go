@@ -3,9 +3,11 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mattn/go-runewidth"
 
 	"clashctl/internal/dashboard"
 )
@@ -108,12 +110,32 @@ func (ti *textInput) HandleKey(msg tea.KeyMsg) bool {
 		ti.Value = ""
 		ti.Cursor = 0
 		return true
+
+	case tea.KeyCtrlK:
+		ti.Value = string(runes[:ti.Cursor])
+		return true
+
+	case tea.KeyCtrlW:
+		if ti.Cursor == 0 {
+			return true
+		}
+		i := ti.Cursor
+		for i > 0 && unicode.IsSpace(runes[i-1]) {
+			i--
+		}
+		for i > 0 && !unicode.IsSpace(runes[i-1]) {
+			i--
+		}
+		next := append(runes[:i], runes[ti.Cursor:]...)
+		ti.Value = string(next)
+		ti.Cursor = i
+		return true
 	}
 
 	return false
 }
 
-// View renders the text input clipped to width columns, showing a cursor marker when focused.
+// View renders the text input with horizontal scrolling around the cursor so long URLs stay editable.
 func (ti textInput) View(width int, theme Theme) string {
 	if width <= 0 {
 		width = 24
@@ -125,18 +147,65 @@ func (ti textInput) View(width int, theme Theme) string {
 
 	cur := clamp(ti.Cursor, 0, len(runes))
 	if ti.Focused {
-		var out string
 		if len(runes) == 0 {
-			out = theme.Cyan.Render("_")
+			out := theme.Cyan.Reverse(true).Render(" ")
 			if ti.Placeholder != "" && width > 2 {
 				out += " " + theme.Dim.Render(truncateVisual(ti.Placeholder, width-2))
 			}
 			return out
 		}
-		left := string(runes[:cur])
-		right := string(runes[cur:])
-		rendered := left + theme.Cyan.Render("_") + right
-		return truncateVisual(rendered, width)
+		// Compute a horizontal viewport that keeps the cursor visible.
+		// Reserve 1 column for the trailing cursor cell when cursor == len(runes).
+		avail := max(width-1, 1)
+		start := 0
+		// Walk backward from cursor to ensure cursor fits in avail columns.
+		colsToCur := 0
+		for i := 0; i < cur; i++ {
+			colsToCur += runewidth.RuneWidth(runes[i])
+		}
+		for start < cur && colsToCur > avail {
+			colsToCur -= runewidth.RuneWidth(runes[start])
+			start++
+		}
+		// Include as many runes from start onward as fit within width.
+		used := 0
+		end := start
+		for end < len(runes) {
+			rw := runewidth.RuneWidth(runes[end])
+			// Reserve 1 col if cursor is at the end of the string.
+			limit := width
+			if cur == len(runes) {
+				limit = max(width-1, 1)
+			}
+			if used+rw > limit && end > cur {
+				break
+			}
+			if used+rw > limit && end <= cur {
+				break
+			}
+			used += rw
+			end++
+		}
+		left := string(runes[start:cur])
+		var curCell, right string
+		if cur < len(runes) {
+			if cur < end {
+				curCell = theme.Cyan.Reverse(true).Render(string(runes[cur]))
+				right = string(runes[cur+1 : end])
+			} else {
+				curCell = theme.Cyan.Reverse(true).Render(" ")
+			}
+		} else {
+			curCell = theme.Cyan.Reverse(true).Render(" ")
+		}
+		if theme.NoColor {
+			// In NoColor mode, show a visible '_' caret so tests/plain terminals see cursor position.
+			if cur < len(runes) {
+				return left + "_" + string(runes[cur:end])
+			}
+			return left + "_"
+		}
+		return left + curCell + right
 	}
 	return truncateVisual(ti.Value, width)
 }

@@ -24,6 +24,7 @@ type Config struct {
 // UIConfig configures interactive TUI appearance preferences.
 type UIConfig struct {
 	Theme string `yaml:"theme,omitempty"`
+	Icons string `yaml:"icons,omitempty"`
 }
 
 // CoreConfig configures the mihomo core binary and runtime files.
@@ -134,6 +135,7 @@ func DefaultConfigWithPaths(p Paths) *Config {
 		},
 		UI: UIConfig{
 			Theme: "tokyo-night",
+			Icons: "auto",
 		},
 	}
 }
@@ -229,6 +231,14 @@ func (c *Config) NormalizeAndValidate() error {
 		}
 	default:
 		return fmt.Errorf("ui.theme %q unsupported (expected tokyo-night|catppuccin|one-dark)", c.UI.Theme)
+	}
+	switch c.UI.Icons {
+	case "", "auto", "nerd", "ascii", "none":
+		if c.UI.Icons == "" {
+			c.UI.Icons = "auto"
+		}
+	default:
+		return fmt.Errorf("ui.icons %q unsupported (expected auto|nerd|ascii|none)", c.UI.Icons)
 	}
 	return nil
 }

@@ -1,6 +1,9 @@
 package tui
 
-import "os"
+import (
+	"os"
+	"strings"
+)
 
 // IconSet holds the glyphs rendered in TUI tabs, menus, cards, and status lines.
 type IconSet struct {
@@ -34,6 +37,7 @@ type IconSet struct {
 	Search  string
 
 	ASCII bool
+	None  bool
 }
 
 // NerdIcons returns BMP private-use-area Nerd Font glyphs matching internal/dashboard.
@@ -108,11 +112,64 @@ func ASCIIIcons() IconSet {
 	}
 }
 
-// DefaultIcons returns ASCII icons when asciiFlag is true or CLASHCTL_ASCII_ICONS=1,
-// otherwise Nerd Font icons.
+// NoneIcons returns an empty IconSet that hides all icons cleanly.
+func NoneIcons() IconSet {
+	return IconSet{
+		None: true,
+	}
+}
+
+// joinIcon prefixes label with icon and a single space when icon is non-empty.
+func joinIcon(icon, label string) string {
+	if icon == "" {
+		return label
+	}
+	return icon + " " + label
+}
+
+// DefaultIcons selects ASCII or Nerd Font icons based on explicit flags/env vars
+// and terminal capability probing. Unknown terminals (including Apple_Terminal)
+// safely fall back to ASCII to avoid rendering missing-glyph tofu boxes.
 func DefaultIcons(asciiFlag bool) IconSet {
+	return ResolveIcons("auto", asciiFlag)
+}
+
+// ResolveIcons selects the active IconSet using precedence:
+// --ascii-icons / CLASHCTL_ASCII_ICONS=1 -> CLASHCTL_NERD_ICONS=1 -> config ui.icons -> terminal auto-detect.
+func ResolveIcons(mode string, asciiFlag bool) IconSet {
 	if asciiFlag || os.Getenv("CLASHCTL_ASCII_ICONS") == "1" {
 		return ASCIIIcons()
 	}
-	return NerdIcons()
+	if os.Getenv("CLASHCTL_NERD_ICONS") == "1" {
+		return NerdIcons()
+	}
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "nerd":
+		return NerdIcons()
+	case "ascii":
+		return ASCIIIcons()
+	case "none":
+		return NoneIcons()
+	default: // "auto" or ""
+		if terminalLikelySupportsNerdFonts() {
+			return NerdIcons()
+		}
+		return ASCIIIcons()
+	}
+}
+
+func terminalLikelySupportsNerdFonts() bool {
+	termProg := strings.ToLower(strings.TrimSpace(os.Getenv("TERM_PROGRAM")))
+	switch termProg {
+	case "ghostty", "iterm.app", "wezterm", "alacritty", "warpterminal", "warp", "tabby", "rio", "hyper", "rex":
+		return true
+	}
+	term := strings.ToLower(strings.TrimSpace(os.Getenv("TERM")))
+	if strings.Contains(term, "kitty") || strings.Contains(term, "ghostty") || strings.Contains(term, "wezterm") || strings.Contains(term, "alacritty") {
+		return true
+	}
+	if os.Getenv("KITTY_WINDOW_ID") != "" || os.Getenv("WEZTERM_EXECUTABLE") != "" || os.Getenv("GHOSTTY_RESOURCES_DIR") != "" {
+		return true
+	}
+	return false
 }

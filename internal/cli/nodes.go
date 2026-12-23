@@ -76,6 +76,7 @@ func newNodesCmd(app *App) *cobra.Command {
 				})
 			}
 
+			nameW := ui.NodeNameWidth(app.Out)
 			for idx, name := range grp.All {
 				if lowerFilter != "" && !strings.Contains(strings.ToLower(name), lowerFilter) {
 					continue
@@ -93,7 +94,7 @@ func newNodesCmd(app *App) *cobra.Command {
 				fmt.Fprintf(app.Out, "%4d %s  %s %s %s\n",
 					idx+1,
 					mark,
-					ui.PadWidth(disp, 34),
+					ui.PadWidth(disp, nameW),
 					app.Style.ColorRate(rate),
 					app.Style.ColorDelay(delayStr),
 				)
@@ -230,9 +231,13 @@ func newTestCmd(app *App) *cobra.Command {
 				return fmt.Errorf("no nodes match filter %q in %s", filter, group)
 			}
 
+			isTTY := ui.IsTTY(app.Out)
+			nameW := ui.NodeNameWidth(app.Out)
 			if !app.JSON {
 				fmt.Fprintf(app.Out, "== %s: %d nodes (concurrency %d, timeout %s)\n", group, len(targetJobs), concurrency, timeout)
-				fmt.Fprintf(app.Out, "%s\n", app.Style.Dim(fmt.Sprintf("%4s  %s  rate    delay", "ID", ui.PadWidth("node", 34))))
+				if !isTTY {
+					fmt.Fprintf(app.Out, "%s\n", app.Style.Dim(fmt.Sprintf("%4s  %s  rate    delay", "ID", ui.PadWidth("node", nameW))))
+				}
 			}
 
 			type testResult struct {
@@ -304,16 +309,26 @@ func newTestCmd(app *App) *cobra.Command {
 			var (
 				allResults []testResult
 				passed     []testResult
+				failed     []testResult
+				doneCount  int
 			)
+			totalCount := len(targetJobs)
 			for res := range results {
+				doneCount++
+				allResults = append(allResults, res)
 				if res.ok {
 					passed = append(passed, res)
+				} else {
+					failed = append(failed, res)
 				}
 				if app.JSON {
-					allResults = append(allResults, res)
 					continue
 				}
-				nf := app.Style.NameField(res.disp, res.isCurrent, 34)
+				if isTTY {
+					fmt.Fprintf(app.Out, "\rTesting [%d/%d] ...", doneCount, totalCount)
+					continue
+				}
+				nf := app.Style.NameField(res.disp, res.isCurrent, nameW)
 				rc := app.Style.ColorRate(res.rate)
 				delayText := "FAIL"
 				if res.ok {
@@ -321,6 +336,9 @@ func newTestCmd(app *App) *cobra.Command {
 				}
 				dc := app.Style.ColorDelay(delayText)
 				fmt.Fprintf(app.Out, "%4d  %s %s %s\n", res.idx, nf, rc, dc)
+			}
+			if !app.JSON && isTTY && totalCount > 0 {
+				fmt.Fprintf(app.Out, "\r%s\r", strings.Repeat(" ", 32))
 			}
 
 			if cmd.Context().Err() != nil {
@@ -333,6 +351,11 @@ func newTestCmd(app *App) *cobra.Command {
 						return passed[i].idx < passed[j].idx
 					}
 					return passed[i].delay < passed[j].delay
+				})
+			}
+			if len(failed) > 0 {
+				sort.Slice(failed, func(i, j int) bool {
+					return failed[i].idx < failed[j].idx
 				})
 			}
 
@@ -410,14 +433,28 @@ func newTestCmd(app *App) *cobra.Command {
 				return app.writeJSON(payload)
 			}
 
-			if len(passed) > 0 && top > 0 {
+			if isTTY {
+				fmt.Fprintf(app.Out, "%s\n", app.Style.Dim(fmt.Sprintf("%4s  %s  rate    delay", "ID", ui.PadWidth("node", nameW))))
+				for _, res := range passed {
+					nf := app.Style.NameField(res.disp, res.isCurrent, nameW)
+					rc := app.Style.ColorRate(res.rate)
+					dc := app.Style.ColorDelay(fmt.Sprintf("%dms", res.delay))
+					fmt.Fprintf(app.Out, "%4d  %s %s %s\n", res.idx, nf, rc, dc)
+				}
+				for _, res := range failed {
+					nf := app.Style.NameField(res.disp, res.isCurrent, nameW)
+					rc := app.Style.ColorRate(res.rate)
+					dc := app.Style.ColorDelay("FAIL")
+					fmt.Fprintf(app.Out, "%4d  %s %s %s\n", res.idx, nf, rc, dc)
+				}
+			} else if len(passed) > 0 && top > 0 {
 				limit := top
 				if len(passed) < limit {
 					limit = len(passed)
 				}
 				fmt.Fprintf(app.Out, "\n%s\n", app.Style.Bold(fmt.Sprintf("fastest %d:", limit)))
 				for _, res := range passed[:limit] {
-					nf := app.Style.NameField(res.disp, res.isCurrent, 34)
+					nf := app.Style.NameField(res.disp, res.isCurrent, nameW)
 					rc := app.Style.ColorRate(res.rate)
 					dc := app.Style.ColorDelay(fmt.Sprintf("%dms", res.delay))
 					fmt.Fprintf(app.Out, "%4d  %s %s %s\n", res.idx, nf, rc, dc)

@@ -7,21 +7,29 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
+type tabSpan struct {
+	tab    Tab
+	startX int
+	endX   int
+}
+
 func (m Model) renderHeader(width int) string {
 	innerW := max(width-4, 38)
 	narrow := width <= 80
 
 	tabLine := m.renderTabBar(innerW, narrow)
+	statusLines := m.renderStatusLines(innerW, narrow)
 	bannerLine := m.renderHeaderBannerLine(innerW)
 
-	var content string
-	if narrow || bannerLine == "" {
-		content = padRightVisual(truncateVisual(tabLine, innerW), innerW)
-	} else {
-		content = padRightVisual(truncateVisual(tabLine, innerW), innerW) + "\n" +
-			padRightVisual(truncateVisual(bannerLine, innerW), innerW)
+	lines := make([]string, 0, 2+len(statusLines))
+	lines = append(lines, padRightVisual(truncateVisual(tabLine, innerW), innerW))
+	for _, sl := range statusLines {
+		lines = append(lines, padRightVisual(truncateVisual(sl, innerW), innerW))
 	}
-	return m.theme.HeaderBox.Width(width - 2).Render(content)
+	if bannerLine != "" {
+		lines = append(lines, padRightVisual(truncateVisual(bannerLine, innerW), innerW))
+	}
+	return m.theme.HeaderBox.Width(width - 2).Render(strings.Join(lines, "\n"))
 }
 
 func (m Model) renderStatusBar(innerW int, narrow bool) string {
@@ -163,6 +171,11 @@ func (m Model) renderHeaderBannerLine(innerW int) string {
 }
 
 func (m Model) renderTabBar(innerW int, narrow bool) string {
+	line, _ := m.tabBarLayout(innerW, narrow)
+	return line
+}
+
+func (m Model) tabBarLayout(innerW int, narrow bool) (string, []tabSpan) {
 	type tabMeta struct {
 		tab  Tab
 		icon string
@@ -180,32 +193,45 @@ func (m Model) renderTabBar(innerW int, narrow bool) string {
 	fullStart, fullEnd := scrollWindow(int(m.activeTab), len(items), 3)
 
 	parts := make([]string, 0, len(items))
+	spans := make([]tabSpan, 0, len(items))
+	x := 0
 	for i, it := range items {
 		var label string
 		if fullMode {
-			label = fmt.Sprintf("%d %s %s", i+1, it.icon, it.name)
+			label = fmt.Sprintf("%d %s", i+1, joinIcon(it.icon, it.name))
 		} else {
-			label = it.icon
 			if i >= fullStart && i < fullEnd {
-				label = it.icon + " " + it.name
+				label = joinIcon(it.icon, it.name)
+			} else if it.icon != "" {
+				label = it.icon
+			} else {
+				label = fmt.Sprintf("%d", i+1)
 			}
 		}
+		var rendered string
 		if it.tab == m.activeTab {
 			if m.theme.NoColor {
-				parts = append(parts, "["+label+"]")
+				rendered = "[" + label + "]"
 			} else {
-				parts = append(parts, m.theme.TabActive.Render(label))
+				rendered = m.theme.TabActive.Render(label)
 			}
 		} else {
 			if m.theme.NoColor {
-				parts = append(parts, " "+label+" ")
+				rendered = " " + label + " "
 			} else {
-				parts = append(parts, m.theme.TabInactive.Render(label))
+				rendered = m.theme.TabInactive.Render(label)
 			}
 		}
+		w := lipgloss.Width(rendered)
+		if i > 0 {
+			x++ // single space separator
+		}
+		spans = append(spans, tabSpan{tab: it.tab, startX: x, endX: x + w})
+		x += w
+		parts = append(parts, rendered)
 	}
 
-	return strings.Join(parts, " ")
+	return strings.Join(parts, " "), spans
 }
 
 func (m Model) renderFooter(width int) string {
@@ -215,7 +241,9 @@ func (m Model) renderFooter(width int) string {
 		case toastSuccess:
 			toastLine = " " + m.theme.Green.Render("✓ "+m.toast.text)
 		case toastErr:
-			toastLine = " " + m.theme.Red.Render("✗ "+m.toast.text)
+			clearHint := m.theme.Dim.Render("  [Esc]Clear")
+			maxMsg := max(width-lipgloss.Width(clearHint)-4, 8)
+			toastLine = " " + m.theme.Red.Render("✗ "+truncateVisual(m.toast.text, maxMsg)) + clearHint
 		case toastWarn:
 			toastLine = " " + m.theme.Yellow.Render("! "+m.toast.text)
 		default:

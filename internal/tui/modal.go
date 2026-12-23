@@ -104,7 +104,7 @@ func (m *Model) openConfirmModal(title string, lines []string, action confirmAct
 		payload:      payload,
 		confirmBtn:   "Confirm (y)",
 		cancelBtn:    "Cancel (n)",
-		confirmFocus: 0,
+		confirmFocus: 1,
 	}
 }
 
@@ -295,13 +295,18 @@ func (m Model) handleAddProfileModalKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		m.syncAddProfileFocus()
 		return m, nil
 	case tea.KeyEnter:
-		if m.modal.addFocus < 2 && strings.TrimSpace(m.modal.sourceInput.Value) == "" {
+		name := strings.TrimSpace(m.modal.nameInput.Value)
+		src := strings.TrimSpace(m.modal.sourceInput.Value)
+		if m.modal.addFocus == 0 && name != "" && src == "" {
+			m.modal.addFocus = 1
+			m.syncAddProfileFocus()
+			return m, nil
+		}
+		if m.modal.addFocus < 2 && (name == "" || src == "") {
 			m.modal.addFocus++
 			m.syncAddProfileFocus()
 			return m, nil
 		}
-		name := strings.TrimSpace(m.modal.nameInput.Value)
-		src := strings.TrimSpace(m.modal.sourceInput.Value)
 		setActive := m.modal.setActive
 		if name == "" || src == "" {
 			m.setToast("Name and Source must not be empty", toastErr)
@@ -324,9 +329,6 @@ func (m Model) handleAddProfileModalKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		case "k":
 			m.modal.addFocus = 1
 			m.syncAddProfileFocus()
-			return m, nil
-		case "h":
-			m.closeModal()
 			return m, nil
 		}
 		return m, nil
@@ -730,9 +732,9 @@ func (m Model) renderModal(maxW, maxH int) string {
 			chk = "[✓]"
 		}
 		body = append(body,
-			fmt.Sprintf("%sName:            %s", p0, m.modal.nameInput.View(innerW-20, m.theme)),
-			fmt.Sprintf("%sSource (URL/Path):%s", p1, m.modal.sourceInput.View(innerW-20, m.theme)),
-			fmt.Sprintf("%sActivate now:    %s Set as current profile & reload", p2, chk),
+			fmt.Sprintf("%sName:               %s", p0, m.modal.nameInput.View(innerW-22, m.theme)),
+			fmt.Sprintf("%sSource (URL/Path):  %s", p1, m.modal.sourceInput.View(innerW-22, m.theme)),
+			fmt.Sprintf("%sActivate now:       %s Set as current profile & reload", p2, chk),
 			"",
 			m.theme.Dim.Render("  [Tab/↑↓]Switch  [Space]Toggle  [Enter]Confirm  [Esc]Cancel"),
 		)
@@ -883,22 +885,22 @@ func (m Model) renderModal(maxW, maxH int) string {
 	case modalHelp:
 		title = m.theme.Title.Render(m.icons.Inspect + " clashctl TUI Help   [Esc/?] Close")
 		helpLines := []string{
-			m.theme.Bold.Render("[5-Key Navigation (All Tabs)]"),
+			m.theme.Bold.Render("[Core Navigation (All Tabs)]"),
 			"  1..5 / Tab Jump or cycle tabs (Shift+Tab reverses)",
 			"  ↑ / ↓ (j/k)Move cursor or scroll (g/G top/bottom, Ctrl+d/u page)",
 			"  ← / → (h/l)Switch pane, sub-view, or modal button",
 			"  Enter      Confirm, switch node, or open Action Menu",
 			"  Space      Open contextual Action Menu anywhere",
-			"  Esc        Back / cancel / close menu or modal",
+			"  Esc        Back / cancel / close menu / clear error toast",
 			m.theme.Bold.Render("[Global Controls]"),
 			"  Ctrl+T     Toggle TUN mode (verifies root & reads back)",
-			"  Ctrl+R     Rebuild runtime config & restart core (S: start)",
+			"  Ctrl+R     Rebuild runtime config & restart core (S: start offline)",
 			"  ? / q      Toggle help / Quit TUI",
-			m.theme.Bold.Render("[Tab Accelerators]"),
+			m.theme.Bold.Render("[Tab Shortcuts (see Space menu for full actions)]"),
 			"  Overview:  d Doctor (f Fix, F FlushDNS) | m Mode | p SysProxy | t TUN | r Probe",
-			"  Proxies:   / Search | Enter Use | t Test | T Group | s Sort",
+			"  Proxies:   / Search | Enter Use | t Test | T Group | s Sort | S Start(offline)",
 			"  Profiles:  Enter Actions | u/U Update | i Interval | a Add | d Diff | b/B Backup | e Merge | x Del",
-			"  Inspect:   ←/→ Conns/Logs | / Filter | s Sort | x/X Close | p Pause | v Level | C Clear",
+			"  Inspect:   ←/→ Conns/Logs | / Filter | s Sort | n Proto | x/X Close | p Pause | v Level | C Clear",
 			"  Settings:  Changes auto-save; Enter/Space edits or runs action rows",
 			m.theme.Bold.Render("[Process Resource Thresholds]"),
 			"  CPU:       < 20% White (OK) | 20%~60% Yellow (High) | >= 60% Red (Crit)",

@@ -18,11 +18,14 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Note: `rules` (read-only runtime rules) vs `rule` (persistent override file)
+// are kept distinct for backward compatibility; candidate for v2 consolidation.
 func newRulesCmd(app *App) *cobra.Command {
 	var filter string
 	cmd := &cobra.Command{
 		Use:   "rules",
-		Short: "List active routing rules loaded in mihomo",
+		Short: "Inspect active runtime routing rules in mihomo (read-only)",
+		Long:  "List active routing rules currently loaded in mihomo memory (read-only). To manage persistent override rules, use `clashctl rule`.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			resp, err := app.Client.Rules(cmd.Context())
@@ -211,10 +214,13 @@ func ruleMatchesDomain(r mihomo.RuleInfo, domain string) bool {
 	}
 }
 
+// Note: `rule` (persistent override file) vs `rules` (read-only runtime rules)
+// are kept distinct for backward compatibility; candidate for v2 consolidation.
 func newRuleCmd(app *App) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "rule",
-		Short: "Manage persistent declarative rule overrides (clashctl-rules.yaml)",
+		Short: "Manage persistent rule overrides (clashctl-rules.yaml; survives updates)",
+		Long:  "Manage user-defined declarative rule overrides saved in clashctl-rules.yaml (survives subscription updates). To inspect active runtime rules in mihomo, use `clashctl rules`.",
 	}
 
 	listCmd := &cobra.Command{

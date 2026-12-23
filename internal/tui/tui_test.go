@@ -604,6 +604,29 @@ func TestParseTabAndIcons(t *testing.T) {
 	if !DefaultIcons(false).ASCII {
 		t.Fatalf("expected CLASHCTL_ASCII_ICONS=1 to return ASCII icons")
 	}
+	t.Setenv("CLASHCTL_ASCII_ICONS", "")
+	t.Setenv("CLASHCTL_NERD_ICONS", "")
+	t.Setenv("TERM_PROGRAM", "Apple_Terminal")
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("KITTY_WINDOW_ID", "")
+	t.Setenv("WEZTERM_EXECUTABLE", "")
+	t.Setenv("GHOSTTY_RESOURCES_DIR", "")
+	if !DefaultIcons(false).ASCII {
+		t.Fatalf("expected unknown/Apple_Terminal to fall back to ASCII icons")
+	}
+	t.Setenv("TERM_PROGRAM", "ghostty")
+	if DefaultIcons(false).ASCII {
+		t.Fatalf("expected ghostty to auto-enable Nerd Font icons")
+	}
+	t.Setenv("TERM_PROGRAM", "rex")
+	if DefaultIcons(false).ASCII {
+		t.Fatalf("expected rex to auto-enable Nerd Font icons")
+	}
+	t.Setenv("TERM_PROGRAM", "Apple_Terminal")
+	t.Setenv("CLASHCTL_NERD_ICONS", "1")
+	if DefaultIcons(false).ASCII {
+		t.Fatalf("expected CLASHCTL_NERD_ICONS=1 to force Nerd Font icons")
+	}
 }
 
 func TestTabSwitchingAndVimHierarchyNavigation(t *testing.T) {
@@ -716,20 +739,20 @@ func TestGlobalHotkeysAndTunVerification(t *testing.T) {
 		t.Fatalf("expected TUN enabled")
 	}
 
-	// Restart core via Ctrl+R requires confirmation; ←/→ switches Confirm/Cancel focus.
+	// Restart core via Ctrl+R requires confirmation; default focus is safe Cancel (1).
 	m, _ = sendKey(m, "ctrl+r")
-	if m.modal.kind != modalConfirm || m.modal.action != confirmRestartCore || m.modal.confirmFocus != 0 {
-		t.Fatalf("expected confirmRestartCore modal focused on Confirm")
-	}
-	m, _ = sendKey(m, "right")
-	if m.modal.confirmFocus != 1 {
-		t.Fatalf("expected right arrow to move confirmFocus to Cancel")
+	if m.modal.kind != modalConfirm || m.modal.action != confirmRestartCore || m.modal.confirmFocus != 1 {
+		t.Fatalf("expected confirmRestartCore modal focused on Cancel (1), got focus=%d", m.modal.confirmFocus)
 	}
 	m, _ = sendKey(m, "enter")
 	if m.modal.kind != modalNone || coreMgr.restarted != 0 {
-		t.Fatalf("expected Enter on Cancel to dismiss without restarting")
+		t.Fatalf("expected Enter on default Cancel to dismiss without restarting")
 	}
 	m, _ = sendKey(m, "ctrl+r")
+	m, _ = sendKey(m, "left")
+	if m.modal.confirmFocus != 0 {
+		t.Fatalf("expected left arrow to move confirmFocus to Confirm (0)")
+	}
 	m, cmd = sendKey(m, "y")
 	m = applyCmdResult(m, cmd())
 	if coreMgr.restarted != 1 {
@@ -1025,6 +1048,7 @@ func TestSettingsEditValidateSaveAndService(t *testing.T) {
 	if m.modal.kind != modalConfirm || m.modal.action != confirmRestartCore {
 		t.Fatalf("expected confirmRestartCore modal from Core action row")
 	}
+	m, _ = sendKey(m, "left") // move focus from safe Cancel (1) to Confirm (0)
 	m, cmd = sendKey(m, "enter")
 	m = applyCmdResult(m, cmd())
 	if coreMgr.restarted != 1 || m.settings.savedNeedsRestart {
@@ -1032,7 +1056,7 @@ func TestSettingsEditValidateSaveAndService(t *testing.T) {
 	}
 
 	// Navigate to Proxy -> open bypass list editor -> add entry -> auto-saves.
-	m, _ = sendKey(m, "left")
+	m, _ = sendKey(m, "esc")
 	m, _ = sendKey(m, "down")
 	m, _ = sendKey(m, "right")
 	m, _ = sendKey(m, "down")
@@ -1056,7 +1080,7 @@ func TestSettingsEditValidateSaveAndService(t *testing.T) {
 	}
 
 	// Navigate to Service -> select "[ ✓ Install & Enable Service ]" row (index 2) and press Enter.
-	m, _ = sendKey(m, "left")
+	m, _ = sendKey(m, "esc")
 	m, _ = sendKey(m, "down")
 	m, _ = sendKey(m, "down")
 	m, _ = sendKey(m, "down")
@@ -1199,6 +1223,7 @@ func execImmediateNonSpinnerCmd(cmd tea.Cmd) tea.Msg {
 }
 
 func TestOverviewDoctorRerunSpinnerAndToast(t *testing.T) {
+	t.Setenv("CLASHCTL_NERD_ICONS", "1")
 	m, _, _, _, _, _ := newTestModel(t)
 	// Finish initial probes so spinner only tracks Doctor during this test.
 	m = applyCmdResult(m, m.runProbesCmd()())
@@ -1467,8 +1492,8 @@ func TestOverviewThreeRowLayoutAndDynamicConnections(t *testing.T) {
 	if strings.Contains(tallView, "host-25.example.com") {
 		t.Fatalf("did not expect host-25 visible at height 50:\n%s", tallView)
 	}
-	if !strings.Contains(tallView, "21/25") {
-		t.Fatalf("expected dynamic count indicator '21/25' at height 50:\n%s", tallView)
+	if !strings.Contains(tallView, "23/25") {
+		t.Fatalf("expected dynamic count indicator '23/25' at height 50:\n%s", tallView)
 	}
 }
 
@@ -1516,16 +1541,57 @@ func TestSettingsUIThemeSwitchingAndPersistence(t *testing.T) {
 		t.Fatalf("expected bare 'u' not to reset UI theme, got %q", m.theme.Name)
 	}
 
-	// Selecting Reset action row + confirming restores tokyo-night and auto-saves.
+	// Item 1 is Icons (auto -> nerd -> ascii -> none) with live preview & auto-save.
+	m, _ = sendKey(m, "down")
+	uiView := m.View()
+	if !strings.Contains(uiView, "Icon Preview") || !strings.Contains(uiView, "nerd") || !strings.Contains(uiView, "ascii") || !strings.Contains(uiView, "none") {
+		t.Fatalf("expected inline Icon Preview block in Settings > UI, got:\n%s", uiView)
+	}
+	m, cmd = sendKey(m, " ") // auto -> nerd
+	m = applyCmdResult(m, cmd())
+	if m.settings.working.UI.Icons != "nerd" || m.icons.ASCII || m.icons.None {
+		t.Fatalf("expected icons=nerd, got cfg=%q icons=%+v", m.settings.working.UI.Icons, m.icons)
+	}
+	m, cmd = sendKey(m, "left") // nerd -> auto (does NOT exit paneRight)
+	m = applyCmdResult(m, cmd())
+	if m.settings.focus != paneRight || m.settings.working.UI.Icons != "auto" {
+		t.Fatalf("expected left arrow to step icons to auto and stay in paneRight, got focus=%v icons=%q", m.settings.focus, m.settings.working.UI.Icons)
+	}
+	m, cmd = sendKey(m, "right") // auto -> nerd
+	m = applyCmdResult(m, cmd())
+	if m.settings.working.UI.Icons != "nerd" {
+		t.Fatalf("expected right arrow to step icons to nerd, got %q", m.settings.working.UI.Icons)
+	}
+	m, cmd = sendKey(m, " ") // nerd -> ascii
+	m = applyCmdResult(m, cmd())
+	if m.settings.working.UI.Icons != "ascii" || !m.icons.ASCII {
+		t.Fatalf("expected icons=ascii, got cfg=%q icons=%+v", m.settings.working.UI.Icons, m.icons)
+	}
+	m, cmd = sendKey(m, " ") // ascii -> none
+	m = applyCmdResult(m, cmd())
+	if m.settings.working.UI.Icons != "none" || !m.icons.None {
+		t.Fatalf("expected icons=none, got cfg=%q icons=%+v", m.settings.working.UI.Icons, m.icons)
+	}
+	narrowNone := m.renderTabBar(60, true)
+	if !strings.Contains(narrowNone, "Settings") || !strings.Contains(narrowNone, "1") || !strings.Contains(narrowNone, "2") {
+		t.Fatalf("expected narrow tab bar in none mode to fall back to numeric labels, got %q", narrowNone)
+	}
+	saved, err = config.LoadConfigWithPaths(m.deps.Paths.ConfigFile, m.deps.Paths)
+	if err != nil || saved.UI.Icons != "none" {
+		t.Fatalf("expected auto-persisted ui.icons=none, got %+v (err=%v)", saved, err)
+	}
+
+	// Selecting Reset action row (index 2) + confirming restores defaults and auto-saves.
 	m, _ = sendKey(m, "down")
 	m, _ = sendKey(m, "enter")
 	if m.modal.kind != modalConfirm || m.modal.action != confirmResetSettings {
 		t.Fatalf("expected confirmResetSettings modal")
 	}
+	m, _ = sendKey(m, "left") // move focus from safe Cancel (1) to Confirm (0)
 	m, cmd = sendKey(m, "enter")
 	m = applyCmdResult(m, cmd())
-	if m.theme.Name != ThemeTokyoNight || m.settings.working.UI.Theme != ThemeTokyoNight {
-		t.Fatalf("expected reset to %q, got theme=%q cfg=%q", ThemeTokyoNight, m.theme.Name, m.settings.working.UI.Theme)
+	if m.theme.Name != ThemeTokyoNight || m.settings.working.UI.Theme != ThemeTokyoNight || m.settings.working.UI.Icons != "auto" {
+		t.Fatalf("expected reset to theme=%q icons=auto, got theme=%q cfg=%q icons=%q", ThemeTokyoNight, m.theme.Name, m.settings.working.UI.Theme, m.settings.working.UI.Icons)
 	}
 }
 
@@ -1899,5 +1965,101 @@ func TestTUIAutonomyDoctorFixFlushDNSIntervalAndDesiredProxy(t *testing.T) {
 	m = applyCmdResult(m, cmd())
 	if m.settings.working.Proxy.Guard == beforeGuard {
 		t.Fatalf("expected proxy.guard toggled")
+	}
+}
+
+func TestUXOptimizationRegressions(t *testing.T) {
+	// 1. Proxies offline 'S' starts core (matching UI affordance).
+	m, _, _, coreMgr, _, _ := newTestModel(t)
+	m.snap.CoreOnline = false
+	m.proxies.groups = nil
+	m.activeTab = TabProxies
+	m, cmd := sendKey(m, "S")
+	if cmd == nil {
+		t.Fatalf("expected S on offline Proxies tab to return startCoreCmd")
+	}
+	m = applyCmdResult(m, cmd())
+	if coreMgr.started != 1 {
+		t.Fatalf("expected core started=1, got %d", coreMgr.started)
+	}
+
+	// 2. Persistent error toast clears on Esc when not in modal/subpage, and footer hints [Esc]Clear.
+	m, _, _, _, _, _ = newTestModel(t)
+	m.setToast("boom error", toastErr)
+	footer := m.renderFooter(100)
+	if !strings.Contains(footer, "[Esc]Clear") {
+		t.Fatalf("expected footer to show [Esc]Clear for error toast, got %q", footer)
+	}
+	m, _ = sendKey(m, "esc")
+	if m.toast.text != "" {
+		t.Fatalf("expected Esc to clear error toast, got %q", m.toast.text)
+	}
+
+	// 3. modalAddProfile checkbox focus ignores 'h' (does not discard form).
+	m.openAddProfileModal()
+	m.modal.addFocus = 2
+	m.syncAddProfileFocus()
+	m, _ = sendKey(m, "h")
+	if m.modal.kind != modalAddProfile {
+		t.Fatalf("expected 'h' on Add Profile checkbox NOT to close modal")
+	}
+	view := m.View()
+	if !strings.Contains(view, "Source (URL/Path):  ") {
+		t.Fatalf("expected proper spacing after Source (URL/Path): label")
+	}
+
+	// 4. textInput horizontal scrolling keeps cursor tail visible & Ctrl+W / Ctrl+K work.
+	ti := newTextInput("")
+	longURL := "https://example.com/api/v1/client/subscribe?token=abcdefghijklmnopqrstuvwxyz1234567890"
+	ti.SetValue(longURL)
+	ti.Focus()
+	rendered := ti.View(24, NewTheme(true))
+	if !strings.Contains(rendered, "7890") {
+		t.Fatalf("expected scrolled textInput view to keep tail visible, got %q", rendered)
+	}
+	ti.SetValue("hello world foo")
+	ti.HandleKey(tea.KeyMsg{Type: tea.KeyCtrlW})
+	if ti.Value != "hello world " {
+		t.Fatalf("expected Ctrl+W to delete previous word, got %q", ti.Value)
+	}
+	ti.Cursor = 5
+	ti.HandleKey(tea.KeyMsg{Type: tea.KeyCtrlK})
+	if ti.Value != "hello" {
+		t.Fatalf("expected Ctrl+K to delete to end of line, got %q", ti.Value)
+	}
+
+	// 5. Global header contains status summary across non-Overview tabs.
+	m, _, _, _, _, _ = newTestModel(t)
+	m.activeTab = TabProxies
+	hdr := m.renderHeader(120)
+	if !strings.Contains(hdr, "SysProxy:") || !strings.Contains(hdr, "TUN:") || !strings.Contains(hdr, "Health:") {
+		t.Fatalf("expected global header to include status bar on Proxies tab, got:\n%s", hdr)
+	}
+
+	// 6. Accurate mouse hit-testing uses actual tabBarLayout spans.
+	_, spans := m.tabBarLayout(116, false)
+	if len(spans) != tabCount {
+		t.Fatalf("expected %d tab spans, got %d", tabCount, len(spans))
+	}
+	target := spans[TabSettings]
+	updated, _ := m.Update(tea.MouseMsg{
+		X:      2 + target.startX + 1,
+		Y:      1,
+		Action: tea.MouseActionPress,
+		Button: tea.MouseButtonLeft,
+	})
+	if updated.(Model).activeTab != TabSettings {
+		t.Fatalf("expected click inside Settings span to switch to TabSettings, got %v", updated.(Model).activeTab)
+	}
+	m = updated.(Model)
+	// Clicking far-right empty area must NOT switch tabs.
+	updated, _ = m.Update(tea.MouseMsg{
+		X:      118,
+		Y:      1,
+		Action: tea.MouseActionPress,
+		Button: tea.MouseButtonLeft,
+	})
+	if updated.(Model).activeTab != TabSettings {
+		t.Fatalf("expected click in empty header area not to change tab")
 	}
 }

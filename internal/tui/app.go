@@ -296,7 +296,7 @@ func NewApp(ctx context.Context, opts Options, deps Deps) Model {
 		workingCfg = config.DefaultConfigWithPaths(deps.Paths)
 	}
 
-	icons := DefaultIcons(opts.ASCIIIcons)
+	icons := ResolveIcons(workingCfg.UI.Icons, opts.ASCIIIcons)
 	m := Model{
 		ctx:       ctx,
 		opts:      opts,
@@ -686,19 +686,31 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	}
 
 	// Priority 5: Active Tab keymap.
+	prevInSub := (m.activeTab == TabOverview && m.overview.inDoctor) ||
+		(m.activeTab == TabProfiles && m.profiles.inDiff) ||
+		(m.activeTab == TabProxies && m.proxies.focus == paneRight) ||
+		(m.activeTab == TabProfiles && m.profiles.focus == paneRight) ||
+		(m.activeTab == TabSettings && m.settings.focus == paneRight)
+	var next Model
+	var cmd tea.Cmd
 	switch m.activeTab {
 	case TabOverview:
-		return m.handleOverviewKey(msg)
+		next, cmd = m.handleOverviewKey(msg)
 	case TabProxies:
-		return m.handleProxiesKey(msg)
+		next, cmd = m.handleProxiesKey(msg)
 	case TabProfiles:
-		return m.handleProfilesKey(msg)
+		next, cmd = m.handleProfilesKey(msg)
 	case TabInspect:
-		return m.handleInspectKey(msg)
+		next, cmd = m.handleInspectKey(msg)
 	case TabSettings:
-		return m.handleSettingsKey(msg)
+		next, cmd = m.handleSettingsKey(msg)
+	default:
+		next = m
 	}
-	return m, nil
+	if cmd == nil && msg.Type == tea.KeyEsc && !prevInSub && next.toast.kind == toastErr && next.toast.text != "" {
+		next.toast.text = ""
+	}
+	return next, cmd
 }
 
 func (m Model) handleMouse(msg tea.MouseMsg) (Model, tea.Cmd) {
@@ -712,12 +724,17 @@ func (m Model) handleMouse(msg tea.MouseMsg) (Model, tea.Cmd) {
 		case tea.MouseButtonWheelDown:
 			return m.handleKey(tea.KeyMsg{Type: tea.KeyDown})
 		case tea.MouseButtonLeft:
-			// Click on the tab bar row (always row index 1 inside the menu card).
+			// Click on the tab bar row (row index 1 inside the header box).
 			if msg.Y == 1 {
 				w := max(m.width, 40)
-				slot := (msg.X * tabCount) / max(w-12, tabCount)
-				if slot >= 0 && slot < tabCount {
-					return m.switchTab(Tab(slot))
+				innerW := max(w-4, 38)
+				_, spans := m.tabBarLayout(innerW, w <= 80)
+				// HeaderBox has 1-col border + 1-col left padding = offset 2.
+				const tabOffsetX = 2
+				for _, sp := range spans {
+					if msg.X >= tabOffsetX+sp.startX && msg.X < tabOffsetX+sp.endX {
+						return m.switchTab(sp.tab)
+					}
 				}
 			}
 		}

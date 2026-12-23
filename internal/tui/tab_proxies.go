@@ -93,6 +93,10 @@ func (m Model) handleProxiesSearchKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 }
 
 func (m Model) handleProxiesKey(msg tea.KeyMsg) (Model, tea.Cmd) {
+	if msg.String() == "S" && !m.snap.CoreOnline {
+		m.setToast("Starting mihomo core...", toastInfo)
+		return m, m.startCoreCmd()
+	}
 	if m.proxies.focus == paneLeft {
 		switch msg.String() {
 		case "j", "down":

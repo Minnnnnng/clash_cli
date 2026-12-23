@@ -86,6 +86,6 @@ func newDashboardCmd(app *App) *cobra.Command {
 	cmd.Flags().DurationVar(&interval, "interval", time.Second, "metrics refresh interval")
 	cmd.Flags().DurationVar(&probeInterval, "probe-interval", 10*time.Second, "site latency probe interval")
 	cmd.Flags().StringVar(&tabName, "tab", "overview", "initial TUI tab (overview|proxies|profiles|inspect|settings)")
-	cmd.Flags().BoolVar(&asciiIcons, "ascii-icons", false, "disable Nerd Font icons and use plain ASCII markers")
+	cmd.Flags().BoolVar(&asciiIcons, "ascii-icons", false, "force plain ASCII markers (default: auto-detect terminal; CLASHCTL_NERD_ICONS=1 forces Nerd Font)")
 	return cmd
 }

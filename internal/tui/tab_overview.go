@@ -199,7 +199,6 @@ func (m Model) renderDoctorSubpage(width, height int) string {
 }
 
 func (m Model) renderOverviewOffline(width, height int) string {
-	statusCard := m.renderOverviewStatusCard(width)
 	sock := m.deps.Paths.SocketPath
 	if m.deps.Config != nil && strings.TrimSpace(m.deps.Config.API.Socket) != "" {
 		sock = m.deps.Config.API.Socket
@@ -216,8 +215,7 @@ func (m Model) renderOverviewOffline(width, height int) string {
 		"",
 		m.theme.Dim.Render("  Polling core status every second; data refresh resumes automatically."),
 	}
-	bodyH := max(height-lipgloss.Height(statusCard), 8)
-	return statusCard + "\n" + renderPane("! Core Offline", lines, width, bodyH, true, m.theme)
+	return renderPane("! Core Offline", lines, width, max(height, 8), true, m.theme)
 }
 
 func (m Model) renderOverviewStatusCard(width int) string {
@@ -298,12 +296,10 @@ func (m Model) renderProbeCard(width, height int, twoCol bool) string {
 }
 
 func (m Model) renderOverviewWide(width, height int) string {
-	statusCard := m.renderOverviewStatusCard(width)
-	const statusH = 3
 	const row1H = 8
 	const trafficChartH = 3
 	const row2H = 4 + 1 + trafficChartH // 4 chrome lines + 1 header line + 3 chart rows = 8
-	row3H := max(height-statusH-row1H-row2H, 6)
+	row3H := max(height-row1H-row2H, 6)
 
 	// Row 1: 3 summary cards (Totals | Process Stats | Site Probes), each 1/3 width.
 	c1W := width / 3
@@ -385,14 +381,11 @@ func (m Model) renderOverviewWide(width, height int) string {
 	}
 	row3 := renderPane(connTitle, connLines, width, row3H, false, m.theme)
 
-	return statusCard + "\n" + row1 + "\n" + row2 + "\n" + row3
+	return row1 + "\n" + row2 + "\n" + row3
 }
 
 func (m Model) renderOverviewNarrow(width, height int) string {
 	innerW := max(width-4, 24)
-
-	// Card 0: Status bar (wrapping allowed, full info preserved).
-	statusCard := m.renderOverviewStatusCard(width)
 
 	// Card 1: Totals.
 	totalsCard := m.renderTotalsCard(width, 6, false)
@@ -448,7 +441,7 @@ func (m Model) renderOverviewNarrow(width, height int) string {
 	trafficCard := renderPane(m.icons.Traffic+" Traffic Rate (1s)", trafficLines, width, len(trafficLines)+4, false, m.theme)
 
 	// Card 5: Connections (2 lines per item: Line 1 Endpoint + Up rate, Line 2 Node + Down rate).
-	usedH := lipgloss.Height(statusCard) + lipgloss.Height(totalsCard) +
+	usedH := lipgloss.Height(totalsCard) +
 		lipgloss.Height(procCard) + lipgloss.Height(probeCard) + lipgloss.Height(trafficCard)
 	connH := max(height-usedH, 6)
 	maxConnItems := max((connH-4)/2, 1)
@@ -469,7 +462,7 @@ func (m Model) renderOverviewNarrow(width, height int) string {
 	}
 	connCard := renderPane(connTitle, connLines, width, connH, false, m.theme)
 
-	return statusCard + "\n" + totalsCard + "\n" + procCard + "\n" + probeCard + "\n" + trafficCard + "\n" + connCard
+	return totalsCard + "\n" + procCard + "\n" + probeCard + "\n" + trafficCard + "\n" + connCard
 }
 
 // renderNarrowConnLines formats a single connection into 2 lines for narrow screens:

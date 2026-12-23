@@ -227,10 +227,10 @@ func renderPane(title string, bodyLines []string, outerW, outerH int, focused bo
 	}
 
 	var lines []string
-	if strings.TrimSpace(title) != "" {
-		titleRender := theme.Title.Render(truncateVisual(title, innerW))
+	if trimmed := strings.TrimSpace(title); trimmed != "" {
+		titleRender := theme.Title.Render(truncateVisual(trimmed, innerW))
 		if !focused {
-			titleRender = theme.Bold.Render(truncateVisual(title, innerW))
+			titleRender = theme.Bold.Render(truncateVisual(trimmed, innerW))
 		}
 		lines = append(lines, padRightVisual(titleRender, innerW))
 		lines = append(lines, theme.Dim.Render(strings.Repeat("─", innerW)))

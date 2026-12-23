@@ -340,6 +340,20 @@ var fieldRegistry = []FieldSpec{
 			return nil
 		},
 	},
+	{
+		Key:     "ui.icons",
+		Section: "ui",
+		Options: []string{"auto", "nerd", "ascii", "none"},
+		Get:     func(c *Config) any { return c.UI.Icons },
+		set: func(c *Config, v string) error {
+			val, err := parseEnum(v, []string{"auto", "nerd", "ascii", "none"}, "ui.icons")
+			if err != nil {
+				return err
+			}
+			c.UI.Icons = val
+			return nil
+		},
+	},
 }
 
 // Fields returns a copy of all registered configuration field specs in canonical order.
@@ -393,6 +407,11 @@ func (c *Config) SetField(key, raw string) (FieldSpec, error) {
 
 // CycleOrToggleField toggles a boolean field or advances an enum field to its next option.
 func (c *Config) CycleOrToggleField(key string) (FieldSpec, error) {
+	return c.CycleOrToggleFieldStep(key, 1)
+}
+
+// CycleOrToggleFieldStep toggles a boolean field or cycles an enum field by step (+1 next, -1 prev).
+func (c *Config) CycleOrToggleFieldStep(key string, step int) (FieldSpec, error) {
 	if c == nil {
 		return FieldSpec{}, fmt.Errorf("config must not be nil")
 	}
@@ -406,14 +425,19 @@ func (c *Config) CycleOrToggleField(key string) (FieldSpec, error) {
 	}
 	if len(spec.Options) > 0 {
 		curStr, _ := cur.(string)
-		next := spec.Options[0]
+		n := len(spec.Options)
+		if step == 0 {
+			step = 1
+		}
+		idx := 0
 		for i, opt := range spec.Options {
 			if opt == curStr {
-				next = spec.Options[(i+1)%len(spec.Options)]
+				idx = i
 				break
 			}
 		}
-		return c.SetField(spec.Key, next)
+		nextIdx := ((idx + step) % n + n) % n
+		return c.SetField(spec.Key, spec.Options[nextIdx])
 	}
 	return spec, fmt.Errorf("config key %q is neither boolean nor enum", spec.Key)
 }

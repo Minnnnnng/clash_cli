@@ -11,7 +11,7 @@
 - **低内存后台订阅自治**：复用 `clashctl boot` 单进程调度与 `os.Stat` 零分配热感知，到期后派生一次性短命子进程执行订阅拉取/校验/编译（无变更跳过备份与热重载，失败 `5m -> 15m -> 60m` 指数退避），独立写入 2 MiB 滚动审计日志 `autonomy.log`。
 - **统一的 `launchd` 托管**：通过内部 `clashctl boot` 包装器管理 `mihomo` 进程，支持开机自启、崩溃自动拉起与 `bootout` 异步等待。
 - **安全的订阅热更新**：带 Clash User-Agent 下载，直连失败可自动走本地代理重试，校验 `mihomo -t` 并创建快照备份（保留最近 10 份），热重载失败自动回滚。
-- **5-Key 极简交互式 TUI 与全量 `--json`**：内置 5-Tab Vim/5-Key 控制中心（`clashctl dashboard`），同时几乎所有非交互查询与操作命令支持 `--json` 结构化输出，便于脚本与 AI Agent 集成。
+- **Vim 导航交互式 TUI 与全量 `--json`**：内置 5-Tab 控制中心（`clashctl dashboard`，方向键/`h/j/k/l` 导航 + `[Space]` 上下文动作菜单），同时几乎所有非交互查询与操作命令支持 `--json` 结构化输出，便于脚本与 AI Agent 集成。
 
 ---
 
@@ -116,7 +116,7 @@ clashctl service enable
 | --- | --- |
 | `clashctl init [--force]` | 初始化 `~/.config/clashctl` 与 `~/.local/state/clashctl` |
 | `clashctl migrate --from clash-verge [--source dir]` | 从 Clash Verge Rev 只读迁移配置与 Geo 数据 |
-| `clashctl dashboard\|dash\|ui [--tab ...] [--ascii-icons]` | 启动 5-Tab 5-Key 交互式 TUI 控制中心（`1-5`/`Tab` 切 Tab，方向键/`h/j/k/l` 导航，`Space` 呼出上下文操作菜单，`?` 帮助，Nerd 图标支持 `--ascii-icons` 降级） |
+| `clashctl dashboard\|dash\|ui [--tab ...] [--ascii-icons]` | 启动 5-Tab 交互式 TUI 控制中心（`1-5`/`Tab` 切 Tab，方向键/`h/j/k/l` 导航，`Space` 呼出上下文操作菜单，`?` 帮助；自动嗅探 Nerd Font 终端并安全降级 ASCII，也可用 `CLASHCTL_NERD_ICONS=1` / `--ascii-icons` 强制控制） |
 | `clashctl version` | 输出完整版本、Commit、构建时间、Go 版本与平台信息（支持 `--json`） |
 
 ---

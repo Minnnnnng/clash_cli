@@ -41,6 +41,11 @@ func (s *Style) ColorEnabled() bool {
 	return s != nil && s.enabled
 }
 
+// IsTTY reports whether w is an interactive character device terminal.
+func IsTTY(w io.Writer) bool {
+	return isTTY(w)
+}
+
 func isTTY(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	if !ok || f == nil {
@@ -51,6 +56,28 @@ func isTTY(w io.Writer) bool {
 		return false
 	}
 	return info.Mode()&os.ModeCharDevice != 0
+}
+
+// NodeNameWidth computes a responsive node name column width for CLI tables.
+// Non-TTY outputs keep a fixed default width of 34 for script stability.
+func NodeNameWidth(w io.Writer) int {
+	const defaultWidth = 34
+	if !isTTY(w) {
+		return defaultWidth
+	}
+	if raw := strings.TrimSpace(os.Getenv("COLUMNS")); raw != "" {
+		if cols, err := strconv.Atoi(raw); err == nil && cols > 0 {
+			nw := cols - 24
+			if nw < 24 {
+				return 24
+			}
+			if nw > 64 {
+				return 64
+			}
+			return nw
+		}
+	}
+	return 44
 }
 
 func (s *Style) wrap(code, text string) string {

@@ -164,7 +164,7 @@ func (m Model) handleSettingsKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	// paneRight
 	maxItems := m.settingsItemCount(settingsCategory(m.settings.catIdx))
 	switch msg.String() {
-	case "h", "left", "esc":
+	case "esc":
 		m.settings.focus = paneLeft
 		return m, nil
 	case "j", "down":
@@ -181,9 +181,13 @@ func (m Model) handleSettingsKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		if maxItems > 0 {
 			m.settings.itemIdx = maxItems - 1
 		}
+	case "h", "left":
+		return m.cycleSettingsItem(-1)
+	case "l", "right":
+		return m.cycleSettingsItem(1)
 	case " ":
 		return m.toggleSettingsItem()
-	case "l", "right", "enter":
+	case "enter":
 		return m.activateSettingsItem()
 	case "u":
 		if settingsCategory(m.settings.catIdx) == catUpdates {
@@ -258,7 +262,7 @@ func (m Model) settingsItemCount(cat settingsCategory) int {
 	case catFiles:
 		return len(m.settingsFilesList())
 	case catUI:
-		return 2
+		return 3
 	case catUpdates:
 		return 6
 	default:
@@ -266,12 +270,12 @@ func (m Model) settingsItemCount(cat settingsCategory) int {
 	}
 }
 
-func (m Model) cycleOrToggleSettingsField(key string) (Model, tea.Cmd) {
+func (m Model) cycleOrToggleSettingsField(key string, step int) (Model, tea.Cmd) {
 	cfg := m.settings.working
 	if cfg == nil {
 		return m, nil
 	}
-	spec, err := cfg.CycleOrToggleField(key)
+	spec, err := cfg.CycleOrToggleFieldStep(key, step)
 	if err != nil {
 		m.setToast(err.Error(), toastErr)
 		return m, nil
@@ -279,64 +283,81 @@ func (m Model) cycleOrToggleSettingsField(key string) (Model, tea.Cmd) {
 	if spec.Key == "ui.theme" {
 		m.theme = NewThemeWithName(cfg.UI.Theme, m.opts.NoColor)
 	}
+	if spec.Key == "ui.icons" {
+		m.icons = ResolveIcons(cfg.UI.Icons, m.opts.ASCIIIcons)
+	}
 	m.settings.markDirty(spec.Section)
 	return m, m.autoSaveSettingsCmd(spec.Section)
 }
 
 func (m Model) toggleSettingsItem() (Model, tea.Cmd) {
+	return m.cycleSettingsItem(1)
+}
+
+func (m Model) cycleSettingsItem(step int) (Model, tea.Cmd) {
 	if m.settings.working == nil {
 		return m, nil
 	}
 	switch settingsCategory(m.settings.catIdx) {
 	case catCore:
 		if m.settings.itemIdx == 1 {
-			return m.cycleOrToggleSettingsField("core.log_level")
+			return m.cycleOrToggleSettingsField("core.log_level", step)
 		}
-		if m.settings.itemIdx >= 7 {
+		if step > 0 && m.settings.itemIdx >= 7 {
 			return m.activateSettingsItem()
 		}
 	case catProxy:
 		switch m.settings.itemIdx {
 		case 0:
-			return m.cycleOrToggleSettingsField("proxy.enabled")
+			return m.cycleOrToggleSettingsField("proxy.enabled", step)
 		case 1:
-			return m.cycleOrToggleSettingsField("proxy.socks")
+			return m.cycleOrToggleSettingsField("proxy.socks", step)
 		case 4:
-			return m.cycleOrToggleSettingsField("proxy.guard")
+			return m.cycleOrToggleSettingsField("proxy.guard", step)
 		case 6, 7:
-			return m.activateSettingsItem()
+			if step > 0 {
+				return m.activateSettingsItem()
+			}
 		}
 	case catSubscription:
 		switch m.settings.itemIdx {
 		case 0:
-			return m.cycleOrToggleSettingsField("subscription.proxy_mode")
+			return m.cycleOrToggleSettingsField("subscription.proxy_mode", step)
 		case 3:
-			return m.cycleOrToggleSettingsField("subscription.auto_update")
+			return m.cycleOrToggleSettingsField("subscription.auto_update", step)
 		case 5:
-			return m.cycleOrToggleSettingsField("subscription.geo_auto_update")
+			return m.cycleOrToggleSettingsField("subscription.geo_auto_update", step)
 		case 7:
-			return m.activateSettingsItem()
+			if step > 0 {
+				return m.activateSettingsItem()
+			}
 		}
 	case catTest:
-		if m.settings.itemIdx == 3 {
+		if step > 0 && m.settings.itemIdx == 3 {
 			return m.activateSettingsItem()
 		}
 	case catService:
 		if m.settings.itemIdx == 1 {
-			return m.cycleOrToggleSettingsField("service.auto_start")
+			return m.cycleOrToggleSettingsField("service.auto_start", step)
 		}
-		if m.settings.itemIdx >= 2 {
+		if step > 0 && m.settings.itemIdx >= 2 {
 			return m.activateSettingsItem()
 		}
 	case catUI:
-		if m.settings.itemIdx == 0 {
-			return m.cycleOrToggleSettingsField("ui.theme")
-		}
-		if m.settings.itemIdx == 1 {
-			return m.activateSettingsItem()
+		switch m.settings.itemIdx {
+		case 0:
+			return m.cycleOrToggleSettingsField("ui.theme", step)
+		case 1:
+			return m.cycleOrToggleSettingsField("ui.icons", step)
+		case 2:
+			if step > 0 {
+				return m.activateSettingsItem()
+			}
 		}
 	case catUpdates:
-		return m.activateSettingsItem()
+		if step > 0 {
+			return m.activateSettingsItem()
+		}
 	}
 	return m, nil
 }
@@ -452,9 +473,9 @@ func (m Model) activateSettingsItem() (Model, tea.Cmd) {
 		}
 	case catUI:
 		switch m.settings.itemIdx {
-		case 0:
+		case 0, 1:
 			return m.toggleSettingsItem()
-		case 1:
+		case 2:
 			m.promptResetSettings("UI")
 		}
 	case catUpdates:
@@ -536,6 +557,7 @@ func (m Model) resetSettingsCategoryAndSave() (Model, tea.Cmd) {
 	case catUI:
 		m.settings.working.UI = def.UI
 		m.theme = NewThemeWithName(def.UI.Theme, m.opts.NoColor)
+		m.icons = ResolveIcons(def.UI.Icons, m.opts.ASCIIIcons)
 		section = "ui"
 	default:
 		return m, nil
@@ -1326,7 +1348,7 @@ func (m Model) renderSettingsRightPane(width, height int, focused bool) string {
 			actionRow(7, "[ ↻ Rebuild & Restart Core ]", restartNote, m.settings.savedNeedsRestart),
 			actionRow(8, "[ ↺ Reset Core to Defaults ]", "", false),
 		)
-		footerHint = "[←/Esc]Categories  [Enter/Space]Edit or Run  [Ctrl+R]Restart"
+		footerHint = "[Esc]Categories  [←/→]Change  [Enter/Space]Edit or Run  [Ctrl+R]Restart"
 
 	case catProxy:
 		title = m.icons.Proxy + " System Proxy (Auto-Saved)"
@@ -1345,7 +1367,7 @@ func (m Model) renderSettingsRightPane(width, height int, focused bool) string {
 			actionRow(6, "[ ↻ Re-apply System Proxy (Off -> On) ]", "", false),
 			actionRow(7, "[ ↺ Reset Proxy to Defaults ]", "", false),
 		)
-		footerHint = "[←/Esc]Categories  [Enter/Space]Edit or Run  [a]Re-apply"
+		footerHint = "[Esc]Categories  [←/→]Change  [Enter/Space]Edit or Run  [a]Re-apply"
 
 	case catSubscription:
 		title = m.icons.Sub + " Subscription (Auto-Saved)"
@@ -1400,7 +1422,7 @@ func (m Model) renderSettingsRightPane(width, height int, focused bool) string {
 			actionRow(4, "[ ✕ Disable & Remove Service ]", "(service disable)", false),
 			actionRow(5, "[ ⟳ Refresh Service Status ]", "", false),
 		)
-		footerHint = "[←/Esc]Categories  [Enter/Space]Edit or Run  [E/K/D/r]Quick keys"
+		footerHint = "[Esc]Categories  [←/→]Change  [Enter/Space]Edit or Run  [E/K/D/r]Quick keys"
 
 	case catFiles:
 		title = m.icons.Files + " Files ($EDITOR)"
@@ -1420,13 +1442,17 @@ func (m Model) renderSettingsRightPane(width, height int, focused bool) string {
 			}
 			itemRows = append(itemRows, row)
 		}
-		footerHint = "[←/Esc]Categories  [Enter]Open in $EDITOR & validate  [c]New Merge.yaml"
+		footerHint = "[Esc]Categories  [Enter]Open in $EDITOR & validate  [c]New Merge.yaml"
 
 	case catUI:
-		title = m.icons.Inspect + " UI Theme (Auto-Saved · Live Preview)"
+		title = joinIcon(m.icons.Inspect, "UI Theme & Icons (Auto-Saved · Live Preview)")
 		curTheme := cfg.UI.Theme
 		if curTheme == "" {
 			curTheme = ThemeTokyoNight
+		}
+		curIcons := cfg.UI.Icons
+		if curIcons == "" {
+			curIcons = "auto"
 		}
 		swatches := strings.Join([]string{
 			m.theme.Title.Render("■ Title"),
@@ -1436,16 +1462,41 @@ func (m Model) renderSettingsRightPane(width, height int, focused bool) string {
 			m.theme.Cyan.Render("■ Info"),
 			m.theme.Magenta.Render("■ Up"),
 		}, "  ")
+		activeIconSet := "ascii"
+		if m.icons.None {
+			activeIconSet = "none"
+		} else if !m.icons.ASCII {
+			activeIconSet = "nerd"
+		}
+		formatPreview := func(key, label string, set IconSet) string {
+			sample := strings.Join([]string{
+				joinIcon(set.Overview, "Overview"),
+				joinIcon(set.Proxies, "Proxies"),
+				joinIcon(set.Traffic, "Traffic"),
+				joinIcon(set.Latency, "Latency"),
+				joinIcon(set.Doctor, "Doctor"),
+			}, "  ")
+			if key == activeIconSet {
+				return m.theme.Title.Render(fmt.Sprintf("▸ %-6s ", label)) + sample + m.theme.Dim.Render("  (active)")
+			}
+			return m.theme.Dim.Render(fmt.Sprintf("  %-6s ", label) + sample)
+		}
 		itemRows = append(itemRows,
 			rowLine(0, "theme", fmt.Sprintf("< %s >", curTheme), "(Space / Enter to cycle)"),
-			actionRow(1, "[ ↺ Reset UI Theme to Default ]", "", false),
+			rowLine(1, "icons", fmt.Sprintf("< %s >", curIcons), "(effective: "+activeIconSet+")"),
+			actionRow(2, "[ ↺ Reset UI Settings to Default ]", "", false),
 		)
 		extraInfo = append(extraInfo,
 			"",
-			"  Available: tokyo-night (default) | catppuccin | one-dark",
-			"  Preview:   "+swatches,
+			"  Themes:    tokyo-night (default) | catppuccin | one-dark",
+			"  Swatches:  "+swatches,
+			"",
+			"  Icon Preview (auto|nerd|ascii|none):",
+			"  "+formatPreview("nerd", "nerd", NerdIcons()),
+			"  "+formatPreview("ascii", "ascii", ASCIIIcons()),
+			"  "+formatPreview("none", "none", NoneIcons()),
 		)
-		footerHint = "[←/Esc]Categories  [Enter/Space]Switch Theme or Reset"
+		footerHint = "[Esc]Categories  [←/→]Change  [Enter/Space]Switch Theme / Icons or Reset"
 
 	case catUpdates:
 		title = m.icons.Sub + " Updates (Core, Geo & Providers)"
@@ -1597,7 +1648,7 @@ func (m Model) renderSettingsRightPane(width, height int, focused bool) string {
 			}
 			extraInfo = append(extraInfo, fmt.Sprintf("  Autonomy         : %s · desired=%s · guard=%v", sup, desired, cfg.Proxy.Guard))
 		}
-		footerHint = "[←/Esc]Categories  [Enter]Run  [c]Check  [U]Upgrade  [u]Geo  [p]Prov  [s]Subs  [F]FlushDNS"
+		footerHint = "[Esc]Categories  [Enter]Run  [c]Check  [U]Upgrade  [u]Geo  [p]Prov  [s]Subs  [F]FlushDNS"
 	}
 
 	if width <= 80 {
