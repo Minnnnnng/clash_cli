@@ -347,6 +347,41 @@ func appendCardHints(lines []string, innerW, outerH int, hints string, theme The
 	return appendCardHintsForBody(lines, innerW, max(outerH-4, 2), hints, theme)
 }
 
+func renderKeyHint(key, label string, theme Theme) string {
+	return theme.Key.Render(key) + theme.Dim.Render(label)
+}
+
+func renderHintLine(raw string, maxW int, theme Theme) string {
+	truncated := truncateVisual(raw, maxW)
+	if truncated == "" {
+		return ""
+	}
+	if theme.NoColor {
+		return truncated
+	}
+	var b strings.Builder
+	for i := 0; i < len(truncated); {
+		openIdx := strings.IndexByte(truncated[i:], '[')
+		if openIdx < 0 {
+			b.WriteString(theme.Dim.Render(truncated[i:]))
+			break
+		}
+		if openIdx > 0 {
+			b.WriteString(theme.Dim.Render(truncated[i : i+openIdx]))
+		}
+		keyStart := i + openIdx
+		closeIdx := strings.IndexByte(truncated[keyStart:], ']')
+		if closeIdx < 0 {
+			b.WriteString(theme.Key.Render(truncated[keyStart:]))
+			break
+		}
+		keyEnd := keyStart + closeIdx + 1
+		b.WriteString(theme.Key.Render(truncated[keyStart:keyEnd]))
+		i = keyEnd
+	}
+	return b.String()
+}
+
 func appendCardHintsForBody(lines []string, innerW, bodyH int, hints string, theme Theme) []string {
 	if strings.TrimSpace(hints) == "" {
 		return lines
@@ -358,5 +393,5 @@ func appendCardHintsForBody(lines []string, innerW, bodyH int, hints string, the
 	if len(lines) > avail-1 {
 		lines = lines[:avail-1]
 	}
-	return append(lines, theme.Dim.Render(truncateVisual(hints, innerW)))
+	return append(lines, renderHintLine(hints, innerW, theme))
 }

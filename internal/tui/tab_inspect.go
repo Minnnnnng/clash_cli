@@ -544,7 +544,7 @@ func (m Model) renderInspectConnsPane(width, height int, focused bool) string {
 
 	if !m.snap.CoreOnline && len(conns) == 0 {
 		lines = append(lines, "", m.theme.Dim.Render("  Core offline; no active connections."))
-		hint := "[←/→]Logs  [/]Filter  [Space]Actions"
+		hint := "[<-/->]Logs  [/]Filter  [Space]Actions"
 		lines = appendCardHints(lines, innerW, height, hint, m.theme)
 		return renderPane(title, lines, width, height, focused, m.theme)
 	}
@@ -570,7 +570,7 @@ func (m Model) renderInspectConnsPane(width, height int, focused bool) string {
 		lines = append(lines, hdr)
 	}
 
-	listH := max(height-11, 2)
+	listH := max(height-12, 2)
 	maxItems := listH
 	if narrow {
 		maxItems = max(listH/2, 1)
@@ -614,15 +614,21 @@ func (m Model) renderInspectConnsPane(width, height int, focused bool) string {
 			lines = append(lines, "")
 		}
 		sel := conns[m.inspect.connCursor]
+		chainFull := "-"
+		if len(sel.Chains) > 0 {
+			chainFull = strings.Join(sel.Chains, " → ")
+		}
 		lines = append(lines, m.theme.Dim.Render(strings.Repeat("─", innerW)))
-		lines = append(lines, fmt.Sprintf("ID: %s · %s · %s:%s -> %s:%s",
+		lines = append(lines, fmt.Sprintf("ID: %s · %s · %s:%s → %s:%s  (▲ %s / ▼ %s)",
 			sel.ID, sel.Metadata.Network, sel.Metadata.SourceIP, sel.Metadata.SourcePort,
-			sel.Metadata.DestinationIP, sel.Metadata.DestinationPort))
-		lines = append(lines, fmt.Sprintf("Rule: %s (%s) · Press [Enter] for full chain & details",
+			sel.Metadata.DestinationIP, sel.Metadata.DestinationPort,
+			obs.FormatBytes(sel.Upload), obs.FormatBytes(sel.Download)))
+		lines = append(lines, fmt.Sprintf("Rule: %s (%s)",
 			emptyOrDash(sel.Rule), emptyOrDash(sel.RulePayload)))
+		lines = append(lines, m.theme.Dim.Render("Chain: ")+truncateVisual(chainFull, max(innerW-7, 12)))
 	}
 
-	hint := "[←/→]Logs  [Enter]Details  [/]Filter  [Space]Actions"
+	hint := "[←/→]Logs  [x]Close  [/]Filter  [s]Sort  [Space]Actions"
 	if m.inspect.filtering {
 		hint = "[Type]Filter [Enter]Apply [Esc]Clear"
 	}
@@ -675,11 +681,11 @@ func (m Model) renderInspectLogsPane(width, height int, focused bool) string {
 	}
 	lines[len(lines)-2] = m.theme.Dim.Render(strings.Repeat("─", innerW))
 	lines[len(lines)-1] = m.theme.Dim.Render(fmt.Sprintf("Buffer: %d/%d lines · Auto-scroll %s", len(m.inspect.logLines), maxLogBufferLines, scrollTag))
-	hint := "[←/→]Connections  [↑/↓]Scroll  [/]Filter  [Space]Actions"
+	hint := "[<-/->]Connections  [j/k]Scroll  [/]Filter  [Space]Actions"
 	if m.inspect.filtering {
 		hint = "[Type]Filter [Enter]Apply [Esc]Clear"
 	}
-	lines = append(lines, m.theme.Dim.Render(truncateVisual(hint, innerW)))
+	lines = append(lines, renderHintLine(hint, innerW, m.theme))
 	return renderPane(title, lines, width, height, focused, m.theme)
 }
 

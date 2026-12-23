@@ -23,6 +23,10 @@ func newLogCmd(app *App) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "log",
 		Short: "View core.log / autonomy.log tail or stream live mihomo logs (-f)",
+		Long: `Inspect logs in three mutually exclusive modes:
+  clashctl log             Read trailing lines from core.log
+  clashctl log --autonomy  Read background autonomy audit log (cannot combine with -f)
+  clashctl log -f          Stream live logs from the mihomo Unix socket`,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if autonomyLog && follow {

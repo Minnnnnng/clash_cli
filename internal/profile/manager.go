@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"clashctl/internal/autonomy"
 	"clashctl/internal/config"
 	"clashctl/internal/enhance"
 )
@@ -574,6 +575,60 @@ func (m *Manager) SetInterval(name string, intervalMin int) (*config.Profile, er
 	if err := config.SaveProfiles(m.paths.ProfilesFile, pf); err != nil {
 		return nil, fmt.Errorf("save profiles.yaml: %w", err)
 	}
+	cp := *p
+	return &cp, nil
+}
+
+// Rename changes a profile's display name in profiles.yaml (and current pointer /
+// autonomy state key when present) without modifying or interrupting the live YAML file.
+func (m *Manager) Rename(oldName, newName string) (*config.Profile, error) {
+	oldName = strings.TrimSpace(oldName)
+	newName = strings.TrimSpace(newName)
+	if oldName == "" {
+		return nil, fmt.Errorf("current profile name must not be empty")
+	}
+	if newName == "" {
+		return nil, fmt.Errorf("new profile name must not be empty")
+	}
+
+	pf, err := config.LoadProfiles(m.paths.ProfilesFile)
+	if err != nil {
+		return nil, fmt.Errorf("load profiles: %w", err)
+	}
+	p, idx := pf.Find(oldName)
+	if idx < 0 {
+		return nil, fmt.Errorf("profile %q not found", oldName)
+	}
+	if p.Name == newName {
+		cp := *p
+		return &cp, nil
+	}
+	if _, dupIdx := pf.Find(newName); dupIdx >= 0 {
+		return nil, fmt.Errorf("profile %q already exists", newName)
+	}
+
+	prevName := p.Name
+	wasCurrent := isCurrentProfile(pf, p)
+	p.Name = newName
+	if wasCurrent {
+		pf.Current = newName
+	}
+	if err := config.SaveProfiles(m.paths.ProfilesFile, pf); err != nil {
+		return nil, fmt.Errorf("save profiles.yaml: %w", err)
+	}
+
+	if m.paths.AutonomyStateFile != "" {
+		_ = autonomy.UpdateState(m.paths.AutonomyStateFile, func(st *autonomy.State) {
+			if st.Subscriptions == nil {
+				return
+			}
+			if sub, ok := st.Subscriptions[prevName]; ok {
+				st.Subscriptions[newName] = sub
+				delete(st.Subscriptions, prevName)
+			}
+		})
+	}
+
 	cp := *p
 	return &cp, nil
 }

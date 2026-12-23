@@ -611,8 +611,8 @@ func TestParseTabAndIcons(t *testing.T) {
 	t.Setenv("KITTY_WINDOW_ID", "")
 	t.Setenv("WEZTERM_EXECUTABLE", "")
 	t.Setenv("GHOSTTY_RESOURCES_DIR", "")
-	if !DefaultIcons(false).ASCII {
-		t.Fatalf("expected unknown/Apple_Terminal to fall back to ASCII icons")
+	if !DefaultIcons(false).None {
+		t.Fatalf("expected unknown/Apple_Terminal to fall back to NoneIcons cleanly")
 	}
 	t.Setenv("TERM_PROGRAM", "ghostty")
 	if DefaultIcons(false).ASCII {
@@ -900,14 +900,19 @@ func TestProfilesAddBackupDiffAndDelete(t *testing.T) {
 		t.Fatalf("expected left arrow to exit diff")
 	}
 
-	// Bottom action rows: "+ Add Subscription / Local Profile" and "Update All".
-	m, _ = sendKey(m, "G") // Update All row
-	m, cmd = sendKey(m, "enter")
+	// Update All via uppercase [U], and "+ Add Subscription / Local Profile" at bottom of list.
+	m, cmd = sendKey(m, "U")
+	if !m.profiles.updating || !m.spinner.Active() {
+		t.Fatalf("expected [U] to activate profile updating spinner")
+	}
 	m = applyCmdResult(m, cmd())
 	if profMgr.updateAll != 1 {
-		t.Fatalf("expected UpdateAll called from bottom action row, got %d", profMgr.updateAll)
+		t.Fatalf("expected UpdateAll called via [U], got %d", profMgr.updateAll)
 	}
-	m, _ = sendKey(m, "up") // + Add Profile row
+	if m.profiles.updating {
+		t.Fatalf("expected updating flag cleared after UpdateAll finishes")
+	}
+	m, _ = sendKey(m, "G") // + Add Profile row
 	m, _ = sendKey(m, "enter")
 	if m.modal.kind != modalAddProfile {
 		t.Fatalf("expected modalAddProfile from + Add action row")
@@ -1408,24 +1413,23 @@ func TestOverviewThreeRowLayoutAndDynamicConnections(t *testing.T) {
 	}
 	statusSection := view[idxHealth:idxTotals]
 	for _, tag := range []string{"[d]", "[m]", "[p]", "[t]"} {
-		if !strings.Contains(statusSection, tag) {
-			t.Fatalf("expected shortcut tag %q in Overview status card:\n%s", tag, statusSection)
+		if strings.Contains(statusSection, tag) {
+			t.Fatalf("did not expect phantom shortcut tag %q in global header status bar:\n%s", tag, statusSection)
 		}
 	}
 	if strings.Contains(view[:idxTotals], "clashctl ") || strings.Contains(view[:idxTotals], "mihomo ") {
 		t.Fatalf("did not expect clashctl/mihomo version in header/status:\n%s", view[:idxTotals])
 	}
 
-	// Verify probe card title has right-aligned [r] and footer has global-only shortcuts + [?]Help.
+	// Verify probe card title has right-aligned [r] and Overview footer shows real contextual shortcuts + [?]Help.
 	probeTitleSection := view[idxProbe:idxTraffic]
 	if !strings.Contains(probeTitleSection, "[r]") {
 		t.Fatalf("expected [r] on probe card title:\n%s", probeTitleSection)
 	}
 	lines := strings.Split(view, "\n")
 	lastLine := lines[len(lines)-1]
-	if !strings.Contains(lastLine, "[?]Help") || !strings.Contains(lastLine, "[1-5/Tab]Tabs") ||
-		strings.Contains(lastLine, "[d]Doctor") || strings.Contains(lastLine, "[r]Probe") {
-		t.Fatalf("expected bottom footer to show only global shortcuts and [?]Help, got %q", lastLine)
+	if !strings.Contains(lastLine, "[?]Help") || !strings.Contains(lastLine, "[d]Doctor") || !strings.Contains(lastLine, "[Space]Actions") {
+		t.Fatalf("expected Overview footer to show contextual shortcuts and [?]Help, got %q", lastLine)
 	}
 
 	// Verify 't' toggles TUN and 'd' enters Doctor in Overview, and d/m/p/t are no-ops on other tabs.
@@ -1440,7 +1444,17 @@ func TestOverviewThreeRowLayoutAndDynamicConnections(t *testing.T) {
 	}
 	m, _ = sendKey(m, "h")
 
+	m, _ = sendKey(m, " ") // Overview contextual action menu
+	if m.modal.kind != modalActionMenu || m.modal.menuCtx != "overview" {
+		t.Fatalf("expected Space on Overview to open overview action menu, got kind=%v ctx=%q", m.modal.kind, m.modal.menuCtx)
+	}
+	m, _ = sendKey(m, "esc")
+
 	m, _ = sendKey(m, "5") // TabSettings
+	settingsFooter := m.renderFooter(100)
+	if !strings.Contains(settingsFooter, "[l/Enter]Open") || strings.Contains(settingsFooter, "[d]Doctor") {
+		t.Fatalf("expected Settings footer to show Settings-specific hints, got %q", settingsFooter)
+	}
 	for _, k := range []string{"p", "m", "d", "t"} {
 		var c tea.Cmd
 		m, c = sendKey(m, k)
@@ -2061,5 +2075,64 @@ func TestUXOptimizationRegressions(t *testing.T) {
 	})
 	if updated.(Model).activeTab != TabSettings {
 		t.Fatalf("expected click in empty header area not to change tab")
+	}
+}
+
+func TestDeModalizedInlineConfirmTextEditActionDrawerAndLivePreview(t *testing.T) {
+	m, _, _, _, _, _ := newTestModel(t)
+	m.width = 100
+	m.height = 28
+
+	// 1. Confirm renders inline in the footer — Overview header & body remain visible.
+	m.openConfirmModal("Rebuild & Restart Core", []string{"Safely restart mihomo core."}, confirmRestartCore, "")
+	view := m.View()
+	if !strings.Contains(view, "Health:") || !strings.Contains(view, "Totals") {
+		t.Fatalf("expected inline confirm to preserve Overview context, got:\n%s", view)
+	}
+	if !strings.Contains(view, "[y]Confirm") || !strings.Contains(view, "[n/Esc]Cancel") {
+		t.Fatalf("expected inline confirm controls in footer, got:\n%s", view)
+	}
+	m.closeModal()
+
+	// 2. TextEdit renders as a centered modal so focus stays right where the user is looking.
+	m.activeTab = TabSettings
+	m.openTextEditModal("core.mixed_port", "Mixed Port", "1..65535", "7897")
+	view = m.View()
+	if !strings.Contains(view, "Edit: Mixed Port") || !strings.Contains(view, "[Enter] Confirm") {
+		t.Fatalf("expected centered text edit modal, got:\n%s", view)
+	}
+	m.closeModal()
+
+	// 3. ActionMenu renders as a compact centered modal.
+	m.activeTab = TabOverview
+	m.openOverviewActionMenu()
+	view = m.View()
+	if !strings.Contains(view, "Overview Actions") || !strings.Contains(view, "[↑/↓]Select") {
+		t.Fatalf("expected action menu modal to render title and navigation hint, got:\n%s", view)
+	}
+	m.closeModal()
+
+	// 4. Inspect Connections preview pane displays full Chain live without opening a modal.
+	m.activeTab = TabInspect
+	m.inspect.subView = inspectConnections
+	m.inspect.rawConns = []mihomo.Connection{{
+		ID:          "c1",
+		Upload:      1024,
+		Download:    4096,
+		Rule:        "DOMAIN-SUFFIX",
+		RulePayload: "example.com",
+		Chains:      []string{"HK-01", "PROXY"},
+		Metadata: mihomo.ConnectionMetadata{
+			Network:         "tcp",
+			Host:            "example.com",
+			SourceIP:        "127.0.0.1",
+			SourcePort:      "54321",
+			DestinationIP:   "93.184.216.34",
+			DestinationPort: "443",
+		},
+	}}
+	view = m.View()
+	if !strings.Contains(view, "Chain: HK-01 → PROXY") {
+		t.Fatalf("expected live full Chain in Connections preview pane, got:\n%s", view)
 	}
 }

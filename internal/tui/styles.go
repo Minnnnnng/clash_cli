@@ -28,6 +28,7 @@ type Theme struct {
 	TabInactive  lipgloss.Style
 	Title        lipgloss.Style
 	Dim          lipgloss.Style
+	Key          lipgloss.Style
 	Normal       lipgloss.Style
 	Bold         lipgloss.Style
 	Green        lipgloss.Style
@@ -142,6 +143,7 @@ func NewThemeWithName(name string, noColor bool) Theme {
 			TabInactive:  plain,
 			Title:        plain.Bold(true),
 			Dim:          plain,
+			Key:          plain,
 			Normal:       plain,
 			Bold:         plain.Bold(true),
 			Green:        plain,
@@ -179,6 +181,7 @@ func NewThemeWithName(name string, noColor bool) Theme {
 			Padding(0, 1),
 		Title:       lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(p.title)),
 		Dim:         lipgloss.NewStyle().Foreground(lipgloss.Color(p.dim)),
+		Key:         lipgloss.NewStyle().Foreground(lipgloss.Color("#FFFFFF")),
 		Normal:      lipgloss.NewStyle().Foreground(lipgloss.Color(p.normal)),
 		Bold:        lipgloss.NewStyle().Bold(true),
 		Green:       lipgloss.NewStyle().Foreground(lipgloss.Color(p.green)),
@@ -230,7 +233,7 @@ func renderPane(title string, bodyLines []string, outerW, outerH int, focused bo
 	if trimmed := strings.TrimSpace(title); trimmed != "" {
 		titleRender := theme.Title.Render(truncateVisual(trimmed, innerW))
 		if !focused {
-			titleRender = theme.Bold.Render(truncateVisual(trimmed, innerW))
+			titleRender = theme.Dim.Bold(true).Render(truncateVisual(trimmed, innerW))
 		}
 		lines = append(lines, padRightVisual(titleRender, innerW))
 		lines = append(lines, theme.Dim.Render(strings.Repeat("─", innerW)))

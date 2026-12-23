@@ -127,9 +127,9 @@ func joinIcon(icon, label string) string {
 	return icon + " " + label
 }
 
-// DefaultIcons selects ASCII or Nerd Font icons based on explicit flags/env vars
-// and terminal capability probing. Unknown terminals (including Apple_Terminal)
-// safely fall back to ASCII to avoid rendering missing-glyph tofu boxes.
+// DefaultIcons selects icons based on explicit flags/env vars and terminal
+// capability probing. Unknown terminals (including Apple_Terminal) fall back
+// cleanly to NoneIcons to avoid tofu boxes or noisy ASCII bracket prefixes.
 func DefaultIcons(asciiFlag bool) IconSet {
 	return ResolveIcons("auto", asciiFlag)
 }
@@ -154,7 +154,7 @@ func ResolveIcons(mode string, asciiFlag bool) IconSet {
 		if terminalLikelySupportsNerdFonts() {
 			return NerdIcons()
 		}
-		return ASCIIIcons()
+		return NoneIcons()
 	}
 }
 

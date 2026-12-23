@@ -35,7 +35,8 @@ type profilesState struct {
 	diffLines    []string
 	diffScroll   int
 
-	loadErr string
+	updating bool
+	loadErr  string
 }
 
 type profilesLoadedMsg struct {
@@ -121,10 +122,6 @@ func (m Model) handleProfilesKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 				m.openAddProfileModal()
 				return m, nil
 			}
-			if m.profiles.cursor == len(m.profiles.items)+1 {
-				m.setToast("Updating all remote subscriptions...", toastInfo)
-				return m, m.updateAllProfilesCmd()
-			}
 			if p, ok := m.cursorProfile(); ok {
 				m.openProfileActionMenu(p)
 			}
@@ -133,8 +130,9 @@ func (m Model) handleProfilesKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 				return m.updateProfileByName(p.Name)
 			}
 		case "U":
+			m.profiles.updating = true
 			m.setToast("Updating all remote subscriptions...", toastInfo)
-			return m, m.updateAllProfilesCmd()
+			return m, tea.Batch(m.updateAllProfilesCmd(), m.syncSpinner())
 		case "a":
 			m.openAddProfileModal()
 		case "x":
@@ -158,6 +156,10 @@ func (m Model) handleProfilesKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		case "i":
 			if p, ok := m.selectedProfile(); ok {
 				return m.openProfileIntervalModal(p)
+			}
+		case "R":
+			if p, ok := m.selectedProfile(); ok {
+				return m.openProfileRenameModal(p)
 			}
 		case "r":
 			return m, m.loadProfilesCmd()
@@ -203,7 +205,7 @@ func (m Model) handleProfilesKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 }
 
 func (m Model) profilesLeftItemCount() int {
-	return len(m.profiles.items) + 2 // + Add Profile, + Update All
+	return len(m.profiles.items) + 1 // + Add Profile (use [U] to update all)
 }
 
 func (m Model) cursorProfile() (profile.ProfileSummary, bool) {
@@ -245,6 +247,7 @@ func (m *Model) openProfileActionMenu(p profile.ProfileSummary) {
 		[]actionMenuItem{
 			{ID: "activate", Label: "Activate & Reload Profile", Key: "enter"},
 			{ID: "update", Label: "Update Subscription", Key: "u", Disabled: updateDisabled, Hint: updateHint},
+			{ID: "rename", Label: "Rename Profile", Key: "R"},
 			{ID: "interval", Label: "Set Auto-Update Interval", Key: "i", Disabled: updateDisabled, Hint: updateHint},
 			{ID: "diff", Label: "Diff vs Latest Backup", Key: "d"},
 			{ID: "backup", Label: "Create Config Backup", Key: "b"},
@@ -279,12 +282,93 @@ func (m Model) updateProfileByName(name string) (Model, tea.Cmd) {
 	if name == "" {
 		return m, nil
 	}
+	m.profiles.updating = true
 	m.setToast(fmt.Sprintf("Updating %q...", name), toastInfo)
-	return m, m.updateProfileCmd(name)
+	return m, tea.Batch(m.updateProfileCmd(name), m.syncSpinner())
 }
 
 type profileIntervalSetter interface {
 	SetInterval(name string, intervalMin int) (*config.Profile, error)
+}
+
+type profileRenamer interface {
+	Rename(oldName, newName string) (*config.Profile, error)
+}
+
+func (m Model) openProfileRenameModal(p profile.ProfileSummary) (Model, tea.Cmd) {
+	m.openTextEditModal(
+		"profile.rename:"+p.Name,
+		"Rename Profile ("+p.Name+")",
+		"Enter new name (keeps YAML, options & quota)",
+		p.Name,
+	)
+	return m, nil
+}
+
+func (m Model) openProfileRenameModalByName(name string) (Model, tea.Cmd) {
+	for _, it := range m.profiles.items {
+		if it.Name == name {
+			return m.openProfileRenameModal(it)
+		}
+	}
+	return m, nil
+}
+
+func (m Model) applyProfileRenameEdit(oldName, rawVal string) (Model, tea.Cmd) {
+	newName := strings.TrimSpace(rawVal)
+	if newName == "" {
+		m.setToast("Profile name must not be empty", toastErr)
+		return m, nil
+	}
+	if newName == oldName {
+		return m, nil
+	}
+	profMgr := m.deps.Profile
+	profilesFile := m.deps.Paths.ProfilesFile
+	autonomyFile := m.deps.Paths.AutonomyStateFile
+	return m, func() tea.Msg {
+		if renamer, ok := profMgr.(profileRenamer); ok && profMgr != nil {
+			if _, err := renamer.Rename(oldName, newName); err != nil {
+				return actionResultMsg{toast: "Rename failed: " + err.Error(), kind: toastErr}
+			}
+		} else {
+			pf, err := config.LoadProfiles(profilesFile)
+			if err != nil {
+				return actionResultMsg{toast: "Load profiles failed: " + err.Error(), kind: toastErr}
+			}
+			p, idx := pf.Find(oldName)
+			if idx < 0 {
+				return actionResultMsg{toast: fmt.Sprintf("Profile %q not found", oldName), kind: toastErr}
+			}
+			if _, dupIdx := pf.Find(newName); dupIdx >= 0 {
+				return actionResultMsg{toast: fmt.Sprintf("Profile %q already exists", newName), kind: toastErr}
+			}
+			wasCurrent := pf.Current == p.Name
+			p.Name = newName
+			if wasCurrent {
+				pf.Current = newName
+			}
+			if err := config.SaveProfiles(profilesFile, pf); err != nil {
+				return actionResultMsg{toast: "Save profiles failed: " + err.Error(), kind: toastErr}
+			}
+			if autonomyFile != "" {
+				_ = autonomy.UpdateState(autonomyFile, func(st *autonomy.State) {
+					if st.Subscriptions == nil {
+						return
+					}
+					if sub, ok := st.Subscriptions[oldName]; ok {
+						st.Subscriptions[newName] = sub
+						delete(st.Subscriptions, oldName)
+					}
+				})
+			}
+		}
+		return actionResultMsg{
+			toast:         fmt.Sprintf("Renamed %q -> %q", oldName, newName),
+			kind:          toastSuccess,
+			reloadProfile: true,
+		}
+	}
 }
 
 func (m Model) openProfileIntervalModal(p profile.ProfileSummary) (Model, tea.Cmd) {
@@ -477,24 +561,49 @@ func (m Model) useProfileCmd(name string) tea.Cmd {
 	}
 }
 
+func (m Model) profileUpdateTimeout(count int) time.Duration {
+	perSub := 60 * time.Second
+	cfg := m.settings.working
+	if cfg == nil {
+		cfg = m.deps.Config
+	}
+	if cfg != nil && cfg.Subscription.TimeoutSec > 0 {
+		perSub = time.Duration(cfg.Subscription.TimeoutSec) * time.Second
+	}
+	if count < 1 {
+		count = 1
+	}
+	// Allow time for direct probe (capped at 10s in auto mode) + full proxy fallback + reload.
+	budget := time.Duration(count)*(perSub+15*time.Second) + 15*time.Second
+	if budget < 90*time.Second {
+		budget = 90 * time.Second
+	}
+	if budget > 5*time.Minute {
+		budget = 5 * time.Minute
+	}
+	return budget
+}
+
 func (m Model) updateProfileCmd(name string) tea.Cmd {
 	profMgr := m.deps.Profile
 	ctx := m.ctx
+	timeout := m.profileUpdateTimeout(1)
 	return func() tea.Msg {
 		if profMgr == nil {
-			return actionResultMsg{toast: "profile manager unavailable", kind: toastErr}
+			return actionResultMsg{toast: "profile manager unavailable", kind: toastErr, clearProfileUpdating: true}
 		}
-		callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		callCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		res, err := profMgr.Update(callCtx, name, profile.UpdateOptions{})
 		if err != nil {
-			return actionResultMsg{toast: fmt.Sprintf("Update %q failed: %v", name, err), kind: toastErr}
+			return actionResultMsg{toast: fmt.Sprintf("Update %q failed: %v", name, err), kind: toastErr, clearProfileUpdating: true}
 		}
 		return actionResultMsg{
-			toast:         fmt.Sprintf("Updated %s (%d -> %d nodes)", res.Name, res.OldNodes, res.NewNodes),
-			kind:          toastSuccess,
-			reloadProfile: true,
-			reloadProxies: res.Reloaded,
+			toast:                fmt.Sprintf("Updated %s (%d -> %d nodes)", res.Name, res.OldNodes, res.NewNodes),
+			kind:                 toastSuccess,
+			reloadProfile:        true,
+			reloadProxies:        res.Reloaded,
+			clearProfileUpdating: true,
 		}
 	}
 }
@@ -502,21 +611,29 @@ func (m Model) updateProfileCmd(name string) tea.Cmd {
 func (m Model) updateAllProfilesCmd() tea.Cmd {
 	profMgr := m.deps.Profile
 	ctx := m.ctx
+	remoteCount := 0
+	for _, it := range m.profiles.items {
+		if it.Type == "remote" {
+			remoteCount++
+		}
+	}
+	timeout := m.profileUpdateTimeout(remoteCount)
 	return func() tea.Msg {
 		if profMgr == nil {
-			return actionResultMsg{toast: "profile manager unavailable", kind: toastErr}
+			return actionResultMsg{toast: "profile manager unavailable", kind: toastErr, clearProfileUpdating: true}
 		}
-		callCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		callCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		results, err := profMgr.UpdateAll(callCtx, profile.UpdateOptions{})
 		if err != nil {
-			return actionResultMsg{toast: "Update all failed: " + err.Error(), kind: toastErr, reloadProfile: true}
+			return actionResultMsg{toast: "Update all failed: " + err.Error(), kind: toastErr, reloadProfile: true, clearProfileUpdating: true}
 		}
 		return actionResultMsg{
-			toast:         fmt.Sprintf("Updated %d remote profiles", len(results)),
-			kind:          toastSuccess,
-			reloadProfile: true,
-			reloadProxies: true,
+			toast:                fmt.Sprintf("Updated %d remote profiles", len(results)),
+			kind:                 toastSuccess,
+			reloadProfile:        true,
+			reloadProxies:        true,
+			clearProfileUpdating: true,
 		}
 	}
 }
@@ -836,19 +953,6 @@ func (m Model) renderProfilesLeftPane(width, height int, focused bool) string {
 	}
 	blocks = append(blocks, entryBlock{rows: []string{addRow}})
 
-	updIdx := len(m.profiles.items) + 1
-	updMark := "  "
-	if m.profiles.cursor == updIdx {
-		updMark = "▸ "
-	}
-	updRow := updMark + "↻ Update All Remote Subscriptions"
-	if m.profiles.cursor == updIdx {
-		updRow = m.theme.Title.Render(updRow)
-	} else {
-		updRow = m.theme.Cyan.Render(updRow)
-	}
-	blocks = append(blocks, entryBlock{rows: []string{updRow}})
-
 	// Compute visible window of blocks centered around cursor while keeping row count <= bodyAvail.
 	if len(blocks) > 0 {
 		cur := clamp(m.profiles.cursor, 0, len(blocks)-1)
@@ -875,7 +979,7 @@ func (m Model) renderProfilesLeftPane(width, height int, focused bool) string {
 		}
 	}
 
-	lines = appendCardHints(lines, innerW, height, "[↑/↓]Select  [Enter]Actions  [→]Backups", m.theme)
+	lines = appendCardHints(lines, innerW, height, "[j/k]Select  [Enter]Actions  [->]Backups", m.theme)
 	return renderPane(title, lines, width, height, focused, m.theme)
 }
 
@@ -984,7 +1088,7 @@ func (m Model) renderProfilesRightPane(width, height int, focused bool) string {
 		}
 	}
 
-	lines = appendCardHints(lines, max(width-4, 20), height, "[←/Esc]Profiles  [↑/↓]Backup  [Enter]Actions", m.theme)
+	lines = appendCardHints(lines, max(width-4, 20), height, "[<-/Esc]Profiles  [j/k]Backup  [Enter]Actions", m.theme)
 	return renderPane(title, lines, width, height, focused, m.theme)
 }
 
@@ -1007,7 +1111,7 @@ func (m Model) renderProfilesDiffPane(width, height int, focused bool) string {
 	for len(lines) < vis {
 		lines = append(lines, "")
 	}
-	lines = append(lines, m.theme.Dim.Render(truncateVisual(fmt.Sprintf("(%d-%d/%d) [j/k]Scroll [B]Restore [h/Esc]Back", scroll+1, end, len(m.profiles.diffLines)), innerW)))
+	lines = append(lines, renderHintLine(fmt.Sprintf("(%d-%d/%d) [j/k]Scroll [B]Restore [h/Esc]Back", scroll+1, end, len(m.profiles.diffLines)), innerW, m.theme))
 	return renderPane(title, lines, width, height, focused, m.theme)
 }
 

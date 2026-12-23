@@ -19,6 +19,7 @@ import (
 const (
 	defaultUserAgent       = "clash-verge/v2.4.2"
 	defaultDownloadTimeout = 60 * time.Second
+	autoDirectTimeoutCap   = 10 * time.Second
 	maxSubscriptionBytes   = 50 << 20
 )
 
@@ -173,7 +174,8 @@ func downloadWithRawHeader(ctx context.Context, rawURL string, opts DownloadOpti
 		return body, extra, rawHeader, true, nil
 
 	case "auto":
-		directClient, directCleanup := resolveDirectClient(opts.DirectClient, timeout)
+		directTimeout := min(timeout, autoDirectTimeoutCap)
+		directClient, directCleanup := resolveDirectClient(opts.DirectClient, directTimeout)
 		defer directCleanup()
 		body, extra, rawHeader, directErr := fetchAndValidate(ctx, directClient, parsedURL.String(), ua)
 		if directErr == nil {

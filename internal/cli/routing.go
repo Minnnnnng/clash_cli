@@ -18,49 +18,52 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Note: `rules` (read-only runtime rules) vs `rule` (persistent override file)
-// are kept distinct for backward compatibility; candidate for v2 consolidation.
 func newRulesCmd(app *App) *cobra.Command {
 	var filter string
 	cmd := &cobra.Command{
-		Use:   "rules",
-		Short: "Inspect active runtime routing rules in mihomo (read-only)",
-		Long:  "List active routing rules currently loaded in mihomo memory (read-only). To manage persistent override rules, use `clashctl rule`.",
+		Use:    "rules",
+		Hidden: true,
+		Short:  "[Deprecated: use 'clashctl rule list --runtime'] Inspect active runtime rules",
+		Long:   "List active routing rules currently loaded in mihomo memory (read-only).\nDeprecated in favor of `clashctl rule list --runtime` (kept for backward compatibility).",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resp, err := app.Client.Rules(cmd.Context())
-			if err != nil {
-				return err
-			}
-			kw := strings.ToLower(strings.TrimSpace(filter))
-			rules := make([]mihomo.RuleInfo, 0, len(resp.Rules))
-			for _, r := range resp.Rules {
-				if kw != "" {
-					hay := strings.ToLower(r.Type + "," + r.Payload + "," + r.Proxy)
-					if !strings.Contains(hay, kw) {
-						continue
-					}
-				}
-				rules = append(rules, r)
-			}
-			if app.JSON {
-				return app.writeJSON(map[string]any{
-					"count": len(rules),
-					"rules": rules,
-				})
-			}
-			if len(rules) == 0 {
-				fmt.Fprintln(app.Out, "no matching rules")
-				return nil
-			}
-			for i, r := range rules {
-				fmt.Fprintf(app.Out, "%4d  %-16s %-32s -> %s\n", i+1, r.Type, r.Payload, app.Style.Green(r.Proxy))
-			}
-			return nil
+			return runRuntimeRulesList(cmd, app, filter)
 		},
 	}
 	cmd.Flags().StringVar(&filter, "filter", "", "filter rules by substring (case-insensitive)")
 	return cmd
+}
+
+func runRuntimeRulesList(cmd *cobra.Command, app *App, filter string) error {
+	resp, err := app.Client.Rules(cmd.Context())
+	if err != nil {
+		return err
+	}
+	kw := strings.ToLower(strings.TrimSpace(filter))
+	rules := make([]mihomo.RuleInfo, 0, len(resp.Rules))
+	for _, r := range resp.Rules {
+		if kw != "" {
+			hay := strings.ToLower(r.Type + "," + r.Payload + "," + r.Proxy)
+			if !strings.Contains(hay, kw) {
+				continue
+			}
+		}
+		rules = append(rules, r)
+	}
+	if app.JSON {
+		return app.writeJSON(map[string]any{
+			"count": len(rules),
+			"rules": rules,
+		})
+	}
+	if len(rules) == 0 {
+		fmt.Fprintln(app.Out, "no matching rules")
+		return nil
+	}
+	for i, r := range rules {
+		fmt.Fprintf(app.Out, "%4d  %-16s %-32s -> %s\n", i+1, r.Type, r.Payload, app.Style.Green(r.Proxy))
+	}
+	return nil
 }
 
 func newDNSQueryCmd(app *App) *cobra.Command {
@@ -214,21 +217,24 @@ func ruleMatchesDomain(r mihomo.RuleInfo, domain string) bool {
 	}
 }
 
-// Note: `rule` (persistent override file) vs `rules` (read-only runtime rules)
-// are kept distinct for backward compatibility; candidate for v2 consolidation.
 func newRuleCmd(app *App) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "rule",
-		Short: "Manage persistent rule overrides (clashctl-rules.yaml; survives updates)",
-		Long:  "Manage user-defined declarative rule overrides saved in clashctl-rules.yaml (survives subscription updates). To inspect active runtime rules in mihomo, use `clashctl rules`.",
+		Short: "Manage persistent rule overrides or inspect runtime rules (--runtime)",
+		Long:  "Manage user-defined declarative rule overrides saved in clashctl-rules.yaml (survives subscription updates).\nUse `clashctl rule list --runtime` to inspect active routing rules loaded in mihomo memory.",
 	}
 
+	var runtimeMode bool
+	var runtimeFilter string
 	listCmd := &cobra.Command{
 		Use:     "list",
 		Aliases: []string{"ls"},
-		Short:   "List user-managed declarative rules",
+		Short:   "List managed rule overrides (or active runtime rules with --runtime)",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if runtimeMode {
+				return runRuntimeRulesList(cmd, app, runtimeFilter)
+			}
 			patch, err := loadManagedRulesPatch(app.Paths.RulesPatchFile)
 			if err != nil {
 				return err
@@ -259,6 +265,8 @@ func newRuleCmd(app *App) *cobra.Command {
 			return nil
 		},
 	}
+	listCmd.Flags().BoolVar(&runtimeMode, "runtime", false, "inspect active routing rules currently loaded in mihomo (read-only)")
+	listCmd.Flags().StringVar(&runtimeFilter, "filter", "", "filter runtime rules by substring (requires --runtime)")
 
 	var appendMode bool
 	var noReload bool

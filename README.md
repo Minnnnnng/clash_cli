@@ -59,6 +59,16 @@ clashctl status
 clashctl service enable
 ```
 
+### 日常最常用 5 条命令
+
+```bash
+clashctl dashboard     # 打开 5-Tab 交互式 TUI（全 Tab 支持 [Space] 动作菜单）
+clashctl status        # 查看模式、系统代理、TUN 与当前选中节点
+clashctl on / off      # 开关 macOS 系统代理
+clashctl use <ID|名>   # 切换节点并回读确认
+clashctl doctor --fix  # 12 项自诊断与安全自愈
+```
+
 ---
 
 ## 命令参考
@@ -94,7 +104,7 @@ clashctl service enable
 | `clashctl profile interval <name> [minutes\|default\|off]` | 查看或设置单个远程订阅的后台自动更新间隔（支持 `--json`） |
 | `clashctl profile diff [backup]` | 对比当前配置与上次备份的节点/策略组/规则变化（支持 `--json`） |
 | `clashctl profile backup [--list]` / `restore <name>` | 手动快照备份与回滚恢复（`backup` 与 `--list` 支持 `--json`） |
-| `clashctl rule list\|add\|remove` | 管理独立声明式规则覆写 `clashctl-rules.yaml`（订阅更新不覆盖，支持热重载与 `--json`） |
+| `clashctl rule list\|add\|remove` | 管理独立声明式规则覆写 `clashctl-rules.yaml`（订阅更新不覆盖）；传 `list --runtime [--filter kw]` 可只读查看 `mihomo` 运行态生效规则（支持 `--json`） |
 | `clashctl export [--redact-secrets] [-o path]` | 导出便携配置/订阅元数据/个人规则（支持脱敏用于 dotfiles 同步，支持 `--json`） |
 | `clashctl config [list\|get\|set\|path]` | 检视、校验并原子更新 `config.yaml`（含 `proxy.guard*`、`proxy.auto_off_on_tun`、`subscription.*`、`ui.theme` 等全部键，支持 `--json`） |
 | `clashctl providers list\|update [--type all\|proxy\|rule]` | 查看（支持 `--json`）或刷新 `proxy-providers` 与 `rule-providers` |
@@ -104,7 +114,7 @@ clashctl service enable
 | --- | --- |
 | `clashctl doctor [--fix]` | 执行 12 项全链路自诊断，可选安全自愈（`0700` 权限、stale socket/pid、死端口代理漂移，支持 `--json`） |
 | `clashctl dns flush\|restore\|query <domain>` | 清空 FakeIP/DNS 缓存、还原 TUN 前备份的系统 DNS、或通过核心直接查询 DNS（支持 `--json`） |
-| `clashctl rules [--filter kw]` | 查看 `mihomo` 当前生效的路由规则（支持 `--json`） |
+| `clashctl rules [--filter kw]` | *（已废弃并从 `--help` 隐藏，保留向后兼容）* 请改用 `clashctl rule list --runtime [--filter kw]` |
 | `clashctl trace <domain>` | 聚合查询单个域名的 DNS 解析、命中规则与活跃连接（支持 `--json`） |
 | `clashctl log [-f] [--autonomy] [-n 50] [--level info] [--grep kw] [--file path]` | 查看 `core.log` / `autonomy.log` 历史审计日志或实时流式过滤日志 |
 | `clashctl connections [--watch] [--sort traffic\|time\|host] [--network tcp\|udp] [--filter kw] [--wide]` | 查看（支持 `--json` 与协议/关键字筛选）或实时监控活跃连接 |
@@ -116,7 +126,7 @@ clashctl service enable
 | --- | --- |
 | `clashctl init [--force]` | 初始化 `~/.config/clashctl` 与 `~/.local/state/clashctl` |
 | `clashctl migrate --from clash-verge [--source dir]` | 从 Clash Verge Rev 只读迁移配置与 Geo 数据 |
-| `clashctl dashboard\|dash\|ui [--tab ...] [--ascii-icons]` | 启动 5-Tab 交互式 TUI 控制中心（`1-5`/`Tab` 切 Tab，方向键/`h/j/k/l` 导航，`Space` 呼出上下文操作菜单，`?` 帮助；自动嗅探 Nerd Font 终端并安全降级 ASCII，也可用 `CLASHCTL_NERD_ICONS=1` / `--ascii-icons` 强制控制） |
+| `clashctl dashboard\|dash\|ui [--tab ...] [--ascii-icons]` | 启动 5-Tab 交互式 TUI 控制中心（`1-5`/`Tab` 切 Tab，方向键/`h/j/k/l` 导航，`Space` 呼出上下文操作菜单，Footer 动态显示当前视图热键，`?` 帮助；未知终端默认无图标纯文本降级避免豆腐块与前缀噪音，支持 `CLASHCTL_NERD_ICONS=1` / `--ascii-icons` 强制控制） |
 | `clashctl version` | 输出完整版本、Commit、构建时间、Go 版本与平台信息（支持 `--json`） |
 
 ---

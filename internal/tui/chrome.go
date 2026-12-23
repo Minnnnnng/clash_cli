@@ -64,18 +64,13 @@ func (m Model) renderStatusLines(innerW int, narrow bool) []string {
 		tunStr = m.theme.Cyan.Render("TUN: ON")
 	}
 
-	dimTag := func(s string) string {
-		return m.theme.Dim.Render(s)
-	}
-
 	if narrow {
-		healthTag := " " + dimTag("[d]")
-		healthMaxW := max(innerW-lipgloss.Width(healthTag), 16)
+		healthMaxW := max(innerW, 16)
 		items := []string{
-			m.renderHealthSummary(healthMaxW) + healthTag,
-			statusBadge + " " + dimTag("[m]"),
-			sysStr + " " + dimTag("[p]"),
-			tunStr + " " + dimTag("[t]"),
+			m.renderHealthSummary(healthMaxW),
+			statusBadge,
+			sysStr,
+			tunStr,
 		}
 		const sep = " · "
 		sepW := lipgloss.Width(sep)
@@ -110,14 +105,9 @@ func (m Model) renderStatusLines(innerW int, narrow bool) []string {
 	}
 
 	w0 := colWidth(0)
-	healthTag := " " + dimTag("[d]")
-	healthCol := m.renderHealthSummary(max(w0-lipgloss.Width(healthTag)-1, 8)) + healthTag
+	healthCol := m.renderHealthSummary(max(w0-1, 8))
 
-	statusCol := statusBadge + " " + dimTag("[m]")
-	sysCol := sysStr + " " + dimTag("[p]")
-	tunCol := tunStr + " " + dimTag("[t]")
-
-	cols := [colCount]string{healthCol, statusCol, sysCol, tunCol}
+	cols := [colCount]string{healthCol, statusBadge, sysStr, tunStr}
 	var b strings.Builder
 	for i, col := range cols {
 		w := colWidth(i)
@@ -234,36 +224,75 @@ func (m Model) tabBarLayout(innerW int, narrow bool) (string, []tabSpan) {
 	return strings.Join(parts, " "), spans
 }
 
+func (m Model) footerHints() string {
+	switch m.activeTab {
+	case TabOverview:
+		if m.overview.inDoctor {
+			return "[j/k]Move  [f]Fix  [F]FlushDNS  [r]Rerun  [Esc]Back  [q]Quit"
+		}
+		if !m.snap.CoreOnline {
+			return "[S]Start  [d]Doctor  [Space]Actions  [q]Quit"
+		}
+		return "[d]Doctor  [m]Mode  [p]Proxy  [t]TUN  [Space]Actions  [q]Quit"
+	case TabProxies:
+		if m.proxies.focus == paneRight {
+			return "[h/Esc]Groups  [Enter]Use  [t]Test  [s]Sort  [/]Filter  [Space]Actions  [q]Quit"
+		}
+		return "[j/k]Group  [l/Enter]Nodes  [T]TestAll  [Space]Actions  [q]Quit"
+	case TabProfiles:
+		if m.profiles.inDiff {
+			return "[j/k]Scroll  [B]Restore  [Esc]Back  [q]Quit"
+		}
+		if m.profiles.focus == paneRight {
+			return "[h/Esc]Profiles  [Enter/Space]Actions  [d]Diff  [b]Backup  [q]Quit"
+		}
+		return "[j/k]Select  [l]Backups  [Enter/Space]Actions  [a]Add  [u/U]Update  [q]Quit"
+	case TabInspect:
+		if m.inspect.subView == inspectLogs {
+			return "[←/→]Conns  [j/k]Scroll  [/]Filter  [p]Pause  [Space]Actions  [q]Quit"
+		}
+		return "[←/→]Logs  [x]Close  [/]Filter  [s]Sort  [Space]Actions  [q]Quit"
+	case TabSettings:
+		if m.settings.focus == paneRight {
+			return "[Esc]Categories  [←/→]Adjust  [Enter/Space]Edit/Run  [q]Quit"
+		}
+		return "[j/k]Category  [l/Enter]Open  [q]Quit"
+	default:
+		return "[1-5/Tab]Tabs  [Space]Actions  [q]Quit"
+	}
+}
+
 func (m Model) renderFooter(width int) string {
 	toastLine := " "
+	maxToast := max(width-4, 8)
 	if m.toast.text != "" {
 		switch m.toast.kind {
 		case toastSuccess:
-			toastLine = " " + m.theme.Green.Render("✓ "+m.toast.text)
+			toastLine = " " + m.theme.Green.Render("✓ "+truncateVisual(m.toast.text, maxToast))
 		case toastErr:
-			clearHint := m.theme.Dim.Render("  [Esc]Clear")
+			clearHint := "  " + renderKeyHint("[Esc]", "Clear", m.theme)
 			maxMsg := max(width-lipgloss.Width(clearHint)-4, 8)
 			toastLine = " " + m.theme.Red.Render("✗ "+truncateVisual(m.toast.text, maxMsg)) + clearHint
 		case toastWarn:
-			toastLine = " " + m.theme.Yellow.Render("! "+m.toast.text)
+			toastLine = " " + m.theme.Yellow.Render("! "+truncateVisual(m.toast.text, maxToast))
 		default:
 			prefix := "⟳ "
 			if m.spinner.Active() {
 				prefix = m.spinner.Frame() + " "
 			}
-			toastLine = " " + m.theme.Cyan.Render(prefix+m.toast.text)
+			toastLine = " " + m.theme.Cyan.Render(prefix+truncateVisual(m.toast.text, maxToast))
 		}
 	}
 
-	hints := "[1-5/Tab]Tabs  [←/→]Pane  [Enter]Open  [Space]Actions  [q]Quit"
-	helpTag := "[?]Help"
-	hintPrefix := " " + hints
-	gap := width - lipgloss.Width(hintPrefix) - lipgloss.Width(helpTag) - 1
+	rawHints := m.footerHints()
+	rawHelp := "[?]Help"
+	rawPrefix := " " + rawHints
+	gap := width - lipgloss.Width(rawPrefix) - lipgloss.Width(rawHelp) - 1
 	var hintLine string
 	if gap >= 2 {
-		hintLine = m.theme.Dim.Render(hintPrefix + strings.Repeat(" ", gap) + helpTag)
+		hintLine = renderHintLine(rawPrefix, width, m.theme) + strings.Repeat(" ", gap) + renderHintLine(rawHelp, width, m.theme)
 	} else {
-		hintLine = m.theme.Dim.Render(truncateVisual(hintPrefix+"  "+helpTag, width))
+		hintLine = renderHintLine(rawPrefix+"  "+rawHelp, width, m.theme)
 	}
-	return truncateVisual(toastLine, width) + "\n" + hintLine
+	return toastLine + "\n" + hintLine
 }

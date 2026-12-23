@@ -99,6 +99,9 @@ func (m Model) handleOverviewKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			return m, tea.Batch(m.runProbesCmdWith(true), m.syncSpinner())
 		}
 		return m, nil
+	case " ":
+		m.openOverviewActionMenu()
+		return m, nil
 	case "S":
 		if !m.snap.CoreOnline {
 			m.setToast("Starting mihomo core...", toastInfo)
@@ -106,6 +109,37 @@ func (m Model) handleOverviewKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+func (m *Model) openOverviewActionMenu() {
+	if !m.snap.CoreOnline {
+		m.openActionMenu(joinIcon(m.icons.Overview, "Overview Actions (Offline)"), "overview", "", []actionMenuItem{
+			{ID: "start_core", Label: "Start mihomo Core", Key: "S"},
+			{ID: "doctor", Label: "Open Doctor (12 Checks)", Key: "d"},
+			{ID: "toggle_proxy", Label: "Toggle System Proxy", Key: "p"},
+		})
+		return
+	}
+	proxyLabel := "Toggle System Proxy"
+	if m.snap.SysProxyKnown {
+		if m.snap.SysProxyOn {
+			proxyLabel = "Turn System Proxy Off"
+		} else {
+			proxyLabel = "Turn System Proxy On"
+		}
+	}
+	tunLabel := "Enable TUN Mode"
+	if m.snap.TunEnabled {
+		tunLabel = "Disable TUN Mode"
+	}
+	m.openActionMenu(joinIcon(m.icons.Overview, "Overview Actions"), "overview", "", []actionMenuItem{
+		{ID: "doctor", Label: "Open Doctor (12 Checks)", Key: "d"},
+		{ID: "cycle_mode", Label: "Cycle Routing Mode", Key: "m"},
+		{ID: "toggle_proxy", Label: proxyLabel, Key: "p"},
+		{ID: "toggle_tun", Label: tunLabel, Key: "t"},
+		{ID: "probe", Label: "Run Site Latency Probes", Key: "r", Disabled: m.snap.Probing},
+		{ID: "flush_dns", Label: "Flush FakeIP & DNS Cache", Key: "F"},
+	})
 }
 
 func (m Model) renderOverview(width, height int) string {

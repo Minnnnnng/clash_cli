@@ -466,7 +466,31 @@ func newProfileCmd(app *App) *cobra.Command {
 		},
 	}
 
-	cmd.AddCommand(addCmd, removeCmd, listCmd, useCmd, updateCmd, intervalCmd, diffCmd, backupCmd, restoreCmd)
+	renameCmd := &cobra.Command{
+		Use:     "rename <old-name> <new-name>",
+		Aliases: []string{"mv"},
+		Short:   "Rename an existing profile without deleting or re-downloading it",
+		Args:    cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			mgr := newProfileManager(cmd.Context(), app)
+			p, err := mgr.Rename(args[0], args[1])
+			if err != nil {
+				return err
+			}
+			if app.JSON {
+				return app.writeJSON(map[string]any{
+					"old_name": strings.TrimSpace(args[0]),
+					"name":     p.Name,
+					"type":     p.Type,
+					"file":     p.File,
+				})
+			}
+			fmt.Fprintf(app.Out, "renamed profile %q -> %q\n", strings.TrimSpace(args[0]), p.Name)
+			return nil
+		},
+	}
+
+	cmd.AddCommand(addCmd, removeCmd, renameCmd, listCmd, useCmd, updateCmd, intervalCmd, diffCmd, backupCmd, restoreCmd)
 	return cmd
 }
 

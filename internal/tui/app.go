@@ -228,9 +228,10 @@ type actionResultMsg struct {
 	reloadProfile       bool
 	reloadService       bool
 	settingsSaved       bool
-	settingsSaveFailed  bool
-	coreRestartRequired bool
-	coreRestarted       bool
+	settingsSaveFailed   bool
+	coreRestartRequired  bool
+	coreRestarted        bool
+	clearProfileUpdating bool
 }
 
 // Model implements tea.Model for the full interactive clashctl TUI.
@@ -340,6 +341,8 @@ func NewApp(ctx context.Context, opts Options, deps Deps) Model {
 func (m Model) needsSpinner() bool {
 	return m.overview.doctorLoading ||
 		m.snap.Probing ||
+		m.profiles.updating ||
+		m.proxies.testing ||
 		m.settings.checkingMihomo ||
 		m.settings.updatingGeo ||
 		m.settings.upgradingMihomo ||
@@ -568,6 +571,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.coreRestarted {
 			m.settings.savedNeedsRestart = false
 		}
+		if msg.clearProfileUpdating {
+			m.profiles.updating = false
+			m.syncSpinner()
+		}
 		if msg.toast != "" {
 			cmds = append(cmds, m.setToastCmd(msg.toast, msg.kind))
 		}
@@ -603,15 +610,25 @@ func (m Model) View() string {
 		h = 30
 	}
 
-	if m.modal.kind != modalNone {
+	// Confirm stays anchored inline in the footer (2 lines, zero screen wipe).
+	// TextEdit, ActionMenu, Help, AddProfile, ListEditor, and ConnDetail render centered
+	// so focus never jumps away from the center after closing an action menu.
+	if m.modal.kind != modalNone &&
+		m.modal.kind != modalConfirm {
 		return m.renderModal(w, h)
 	}
 
 	header := m.renderHeader(w)
-	footer := m.renderFooter(w)
+	var footer string
+	switch m.modal.kind {
+	case modalConfirm:
+		footer = m.renderInlineConfirmFooter(w)
+	default:
+		footer = m.renderFooter(w)
+	}
 	headerH := lipgloss.Height(header)
 	footerH := lipgloss.Height(footer)
-	bodyH := max(h-headerH-footerH, 8)
+	bodyH := max(h-headerH-footerH, 6)
 
 	var body string
 	switch m.activeTab {
@@ -743,15 +760,6 @@ func (m Model) handleMouse(msg tea.MouseMsg) (Model, tea.Cmd) {
 }
 
 func (m Model) requestQuit() (Model, tea.Cmd) {
-	if m.settings.dirty {
-		m.openConfirmModal(
-			"Discard Unsaved Changes",
-			[]string{"Settings has unsaved changes. Discard and quit?"},
-			confirmQuitUnsaved,
-			"",
-		)
-		return m, nil
-	}
 	m.quitting = true
 	m.stopAllStreams()
 	return m, tea.Quit

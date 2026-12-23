@@ -542,7 +542,7 @@ func (m Model) handleProxyBatchStarted(msg proxyBatchStartedMsg) (Model, tea.Cmd
 	m.proxies.testTotal = msg.total
 	m.proxies.testCh = msg.ch
 	m.setToast(fmt.Sprintf("Testing group %s (0/%d)...", msg.group, msg.total), toastInfo)
-	return m, waitProxyBatchCmd(msg.group, msg.ch)
+	return m, tea.Batch(waitProxyBatchCmd(msg.group, msg.ch), m.syncSpinner())
 }
 
 func (m Model) handleProxyDelayResult(msg proxyDelayResultMsg) (Model, tea.Cmd) {
@@ -574,7 +574,10 @@ func (m Model) handleProxyBatchDone(msg proxyBatchDoneMsg) (Model, tea.Cmd) {
 		m.proxies.testHandle.cancel()
 		m.proxies.testHandle.cancel = nil
 	}
-	return m, m.setToastCmd(fmt.Sprintf("Tested %s (%d/%d)", msg.group, m.proxies.testDone, m.proxies.testTotal), toastSuccess)
+	m.proxies.sortByDelay = true
+	m.proxies.nodeCursor = m.selectedNodeIndexInCurrentGroup()
+	m.syncSpinner()
+	return m, m.setToastCmd(fmt.Sprintf("Tested %s (%d/%d) · sorted by delay", msg.group, m.proxies.testDone, m.proxies.testTotal), toastSuccess)
 }
 
 func (m *Model) stopProxyTest() {
@@ -726,7 +729,7 @@ func (m Model) renderProxiesLeftPane(width, height int, focused bool) string {
 			lines = append(lines, l1, l2)
 		}
 	}
-	lines = appendCardHints(lines, innerW, height, "[↑/↓]Select  [→/Enter]Nodes  [Space]Actions", m.theme)
+	lines = appendCardHints(lines, innerW, height, "[j/k]Select  [->/Enter]Nodes  [Space]Actions", m.theme)
 	return renderPane(title, lines, width, height, focused, m.theme)
 }
 
@@ -795,7 +798,7 @@ func (m Model) renderProxiesRightPane(width, height int, focused bool) string {
 		}
 	}
 
-	cardHint := "[←/Esc]Groups  [Enter]Switch  [/]Search  [Space]Actions"
+	cardHint := "[<-/Esc]Groups  [Enter]Switch  [/]Search  [Space]Actions"
 	if m.proxies.searching {
 		cardHint = "[Type]Filter [Enter]Apply [Esc]Clear"
 	}
