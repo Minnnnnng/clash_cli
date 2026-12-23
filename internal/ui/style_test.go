@@ -151,9 +151,9 @@ func TestNodeNameWidth(t *testing.T) {
 		cols int
 		want int
 	}{
-		{80, 58},  // 80-22
-		{100, 64}, // clamped max 64
-		{40, 18},  // 40-22
+		{80, 55},  // 80-24-1
+		{120, 95}, // no 64 cap on wide terminals
+		{40, 15},  // 40-24-1
 		{32, 12},  // clamped min 12
 		{20, 12},  // below floor
 	}
@@ -165,17 +165,17 @@ func TestNodeNameWidth(t *testing.T) {
 	}
 	t.Setenv("COLUMNS", "")
 
-	// A full nodes-list row built from the name width fits its assumed terminal width:
-	// 4 (ID) + 1 (space) + 1 (mark) + 2 (gap) + name + 1 + 5 (rate) + 1 + 7 (delay) = 22 + name.
-	// Only terminals at least 22 + floor (12) = 34 columns wide can hold a no-wrap row.
+	// A full node table row built from the name width fits its assumed terminal width:
+	// 4 (ID) + 2 + 5 (rate) + 2 + 7 (delay) + 2 + 1 (mark) + 1 + name = 24 + name.
+	// Only terminals at least 24 + floor (12) + 1 = 37 columns wide can hold a no-wrap row.
 	for _, tc := range cases {
 		nameW := clampNameWidth(tc.cols)
-		if tc.cols < 22+12 {
+		if tc.cols < nodeTablePrefixWidth+12+1 {
 			continue
 		}
-		row := PadWidth(Truncate(strings.Repeat("中", 40), nameW), nameW)
+		name := Truncate(strings.Repeat("中", 60), nameW)
 		plain := NewStyle(&buf, true)
-		line := fmt.Sprintf("%4d %s  %s %s %s", 1, " ", row, plain.ColorRate("1"), plain.ColorDelay("123ms"))
+		line := fmt.Sprintf("%-4d  %s  %s  %s %s", 1, plain.ColorRate("1"), plain.ColorDelay("123ms"), ">", name)
 		if w := runewidth.StringWidth(line); w > tc.cols {
 			t.Fatalf("row width %d exceeds terminal %d: %q", w, tc.cols, line)
 		}
@@ -201,12 +201,12 @@ func TestFormatAndColorDelay(t *testing.T) {
 		wantANSI string
 		wantText string
 	}{
-		{"-", ansiDim, "      -"},
-		{"FAIL", ansiRed, "   FAIL"},
-		{"150ms", ansiGreen, "  150ms"},
-		{"151ms", ansiYellow, "  151ms"},
-		{"300ms", ansiYellow, "  300ms"},
-		{"301ms", ansiRed, "  301ms"},
+		{"-", ansiDim, "-      "},
+		{"FAIL", ansiRed, "FAIL   "},
+		{"150ms", ansiGreen, "150ms  "},
+		{"151ms", ansiYellow, "151ms  "},
+		{"300ms", ansiYellow, "300ms  "},
+		{"301ms", ansiRed, "301ms  "},
 	}
 
 	for _, tc := range cases {
@@ -230,11 +230,11 @@ func TestColorRateAndTunAndHelpers(t *testing.T) {
 		wantANSI string
 		wantText string
 	}{
-		{"-", ansiDim, "    -"},
-		{"0.5", ansiCyan, "  0.5"},
-		{"1", "", "    1"},
-		{"2", ansiYellow, "    2"},
-		{"1.5", ansiYellow, "  1.5"},
+		{"-", ansiDim, "-    "},
+		{"0.5", ansiCyan, "0.5  "},
+		{"1", "", "1    "},
+		{"2", ansiYellow, "2    "},
+		{"1.5", ansiYellow, "1.5  "},
 	}
 	for _, tc := range rateCases {
 		gotC := colored.ColorRate(tc.in)

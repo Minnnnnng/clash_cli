@@ -77,27 +77,18 @@ func newNodesCmd(app *App) *cobra.Command {
 			}
 
 			nameW := ui.NodeNameWidth(app.Out)
+			fmt.Fprintln(app.Out, formatNodeHeader(app.Style))
 			for idx, name := range grp.All {
 				if lowerFilter != "" && !strings.Contains(strings.ToLower(name), lowerFilter) {
 					continue
 				}
 				disp, rate := ui.SplitRate(name)
-				mark := " "
-				if grp.Now == name {
-					mark = app.Style.Green(">")
-				}
 				delayStr := "-"
 				if info, exists := pdata.Proxies[name]; exists && len(info.History) > 0 {
 					last := info.History[len(info.History)-1]
 					delayStr = ui.FormatDelay(last.Delay, true)
 				}
-				fmt.Fprintf(app.Out, "%4d %s  %s %s %s\n",
-					idx+1,
-					mark,
-					ui.PadWidth(ui.Truncate(disp, nameW), nameW),
-					app.Style.ColorRate(rate),
-					app.Style.ColorDelay(delayStr),
-				)
+				fmt.Fprintln(app.Out, formatNodeRow(app.Style, idx+1, rate, delayStr, grp.Now == name, disp, nameW))
 			}
 			return nil
 		},
@@ -236,7 +227,7 @@ func newTestCmd(app *App) *cobra.Command {
 			if !app.JSON {
 				fmt.Fprintf(app.Out, "== %s: %d nodes (concurrency %d, timeout %s)\n", group, len(targetJobs), concurrency, timeout)
 				if !isTTY {
-					fmt.Fprintf(app.Out, "%s\n", app.Style.Dim(fmt.Sprintf("%4s  %s  rate    delay", "ID", ui.PadWidth("node", nameW))))
+					fmt.Fprintln(app.Out, formatNodeHeader(app.Style))
 				}
 			}
 
@@ -328,14 +319,11 @@ func newTestCmd(app *App) *cobra.Command {
 					fmt.Fprintf(app.Out, "\rTesting [%d/%d] ...", doneCount, totalCount)
 					continue
 				}
-				nf := app.Style.NameField(res.disp, res.isCurrent, nameW)
-				rc := app.Style.ColorRate(res.rate)
 				delayText := "FAIL"
 				if res.ok {
 					delayText = fmt.Sprintf("%dms", res.delay)
 				}
-				dc := app.Style.ColorDelay(delayText)
-				fmt.Fprintf(app.Out, "%4d  %s %s %s\n", res.idx, nf, rc, dc)
+				fmt.Fprintln(app.Out, formatNodeRow(app.Style, res.idx, res.rate, delayText, res.isCurrent, res.disp, nameW))
 			}
 			if !app.JSON && isTTY && totalCount > 0 {
 				fmt.Fprintf(app.Out, "\r%s\r", strings.Repeat(" ", 32))
@@ -434,18 +422,12 @@ func newTestCmd(app *App) *cobra.Command {
 			}
 
 			if isTTY {
-				fmt.Fprintf(app.Out, "%s\n", app.Style.Dim(fmt.Sprintf("%4s  %s  rate    delay", "ID", ui.PadWidth("node", nameW))))
+				fmt.Fprintln(app.Out, formatNodeHeader(app.Style))
 				for _, res := range passed {
-					nf := app.Style.NameField(res.disp, res.isCurrent, nameW)
-					rc := app.Style.ColorRate(res.rate)
-					dc := app.Style.ColorDelay(fmt.Sprintf("%dms", res.delay))
-					fmt.Fprintf(app.Out, "%4d  %s %s %s\n", res.idx, nf, rc, dc)
+					fmt.Fprintln(app.Out, formatNodeRow(app.Style, res.idx, res.rate, fmt.Sprintf("%dms", res.delay), res.isCurrent, res.disp, nameW))
 				}
 				for _, res := range failed {
-					nf := app.Style.NameField(res.disp, res.isCurrent, nameW)
-					rc := app.Style.ColorRate(res.rate)
-					dc := app.Style.ColorDelay("FAIL")
-					fmt.Fprintf(app.Out, "%4d  %s %s %s\n", res.idx, nf, rc, dc)
+					fmt.Fprintln(app.Out, formatNodeRow(app.Style, res.idx, res.rate, "FAIL", res.isCurrent, res.disp, nameW))
 				}
 			} else if len(passed) > 0 && top > 0 {
 				limit := top
@@ -454,10 +436,7 @@ func newTestCmd(app *App) *cobra.Command {
 				}
 				fmt.Fprintf(app.Out, "\n%s\n", app.Style.Bold(fmt.Sprintf("fastest %d:", limit)))
 				for _, res := range passed[:limit] {
-					nf := app.Style.NameField(res.disp, res.isCurrent, nameW)
-					rc := app.Style.ColorRate(res.rate)
-					dc := app.Style.ColorDelay(fmt.Sprintf("%dms", res.delay))
-					fmt.Fprintf(app.Out, "%4d  %s %s %s\n", res.idx, nf, rc, dc)
+					fmt.Fprintln(app.Out, formatNodeRow(app.Style, res.idx, res.rate, fmt.Sprintf("%dms", res.delay), res.isCurrent, res.disp, nameW))
 				}
 			}
 			if selectedNode != "" {
@@ -482,6 +461,26 @@ func newTestCmd(app *App) *cobra.Command {
 		}
 	}
 	return cmd
+}
+
+func formatNodeHeader(style *ui.Style) string {
+	return style.Dim(fmt.Sprintf("%-4s  %-5s  %-7s  %s %s", "ID", "rate", "delay", " ", "node"))
+}
+
+func formatNodeRow(style *ui.Style, id int, rate, delay string, isCurrent bool, disp string, nameW int) string {
+	mark := " "
+	name := ui.Truncate(disp, nameW)
+	if isCurrent {
+		mark = style.Green(">")
+		name = style.Green(name)
+	}
+	return fmt.Sprintf("%-4d  %s  %s  %s %s",
+		id,
+		style.ColorRate(rate),
+		style.ColorDelay(delay),
+		mark,
+		name,
+	)
 }
 
 func parseRateValue(rate string) float64 {

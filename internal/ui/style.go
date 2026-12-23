@@ -63,9 +63,10 @@ func isTTY(w io.Writer) bool {
 // the terminal width, ensuring a full table row never wraps. Non-TTY outputs keep a
 // fixed default width of 34 for script stability.
 //
-// The widest row is the nodes-list layout: 4 (ID) + 1 (space) + 1 (mark) + 2 (gap)
-// + name + 1 + 5 (rate) + 1 + 7 (delay) = 22 + name, so the name column gets
-// termWidth - 21, leaving one column of slack.
+// The row layout is: 4 (ID) + 2 + 5 (rate) + 2 + 7 (delay) + 2 + 1 (mark) + 1
+// = 24 prefix columns + node name, leaving one column of slack on TTYs.
+const nodeTablePrefixWidth = 24
+
 func NodeNameWidth(w io.Writer) int {
 	const defaultWidth = 34
 	if !isTTY(w) {
@@ -80,12 +81,9 @@ func NodeNameWidth(w io.Writer) int {
 }
 
 func clampNameWidth(cols int) int {
-	nw := cols - 22
+	nw := cols - nodeTablePrefixWidth - 1
 	if nw < 12 {
 		return 12
-	}
-	if nw > 64 {
-		return 64
 	}
 	return nw
 }
@@ -197,12 +195,12 @@ func FormatDelay(delay int, hasHistory bool) string {
 	return fmt.Sprintf("%dms", delay)
 }
 
-// ColorDelay right-aligns a delay label to 7 columns and colors it by latency threshold.
+// ColorDelay left-aligns a delay label to 7 columns and colors it by latency threshold.
 func (s *Style) ColorDelay(val string) string {
 	if val == "" {
 		val = "-"
 	}
-	padded := fmt.Sprintf("%7s", val)
+	padded := fmt.Sprintf("%-7s", val)
 	switch val {
 	case "-":
 		return s.Dim(padded)
@@ -223,12 +221,12 @@ func (s *Style) ColorDelay(val string) string {
 	}
 }
 
-// ColorRate right-aligns a multiplier label to 5 columns and colors discounted or non-1x rates.
+// ColorRate left-aligns a multiplier label to 5 columns and colors discounted or non-1x rates.
 func (s *Style) ColorRate(rate string) string {
 	if rate == "" {
 		rate = "-"
 	}
-	padded := fmt.Sprintf("%5s", rate)
+	padded := fmt.Sprintf("%-5s", rate)
 	switch {
 	case rate == "-":
 		return s.Dim(padded)
